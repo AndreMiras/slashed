@@ -1,6 +1,5 @@
 import { CometClient } from "@cosmjs/tendermint-rpc";
 import assert from "assert";
-import _ from "lodash";
 
 import { chainAlias, getChainInfo } from "./chain-metadata";
 import {
@@ -28,16 +27,15 @@ import {
   findSlashEventsViaSigningInfo,
   queryAllSigningInfos,
 } from "./signing-info-heuristic";
-import { BlockEvent, CosmosValidator } from "./types";
+import { BlockEvent } from "./types";
 import {
   formatDuration,
   formatEta,
-  handleHttpError,
   operatorAddressToAccount,
   pubKeyToBench32,
-  retry,
   retryWithRotation,
 } from "./utils";
+import { fetchAllValidators } from "./validator-rest";
 
 /**
  * Returns START_HEIGHT environment variable or defaults to DB latest synchronized block.
@@ -64,73 +62,6 @@ const getEndHeight = async (rpcUrls: string[]): Promise<number> => {
 };
 
 /**
- * Checks if the given REST URL is healthy by hitting the node_info endpoint.
- */
-const isRestUrlHealthy = async (restUrl: string): Promise<boolean> => {
-  try {
-    const response = await fetch(
-      `${restUrl}/cosmos/base/tendermint/v1beta1/node_info`,
-    );
-    return response.ok;
-  } catch {
-    return false;
-  }
-};
-
-/**
- * Filters and returns only the healthy REST URLs from the given list.
- */
-const getHealthyRestUrls = async (restUrls: string[]): Promise<string[]> => {
-  const healthChecks = restUrls.map(async (url) =>
-    (await isRestUrlHealthy(url)) ? url : null,
-  );
-  const results = await Promise.all(healthChecks);
-  return results.filter((url): url is string => url !== null);
-};
-
-/**
- * Returns a healthy REST URL for the given chain or fails if none found.
- */
-const getChainRestUrl = async (chainName: string): Promise<string> => {
-  const chainInfo = getChainInfo(chainAlias(chainName));
-  const restList = chainInfo?.apis?.rest || [];
-  const restUrls = restList.map(({ address }) => address);
-  const healthyRestUrls = await getHealthyRestUrls(restUrls);
-  assert.ok(
-    healthyRestUrls.length > 0,
-    `No healthy REST for this chain (${chainName})`,
-  );
-  const restUrl = _.sample(healthyRestUrls);
-  return restUrl!;
-};
-
-/**
- * Fetches validators metadata (moniker, consensus pubkey, operator address...).
- */
-const fetchValidators = async (restUrl: string, paginationOffset = 0) => {
-  const params = new URLSearchParams({
-    "pagination.offset": paginationOffset.toString(),
-  });
-  const url = `${restUrl}/cosmos/staking/v1beta1/validators?${params.toString()}`;
-  const response = await fetch(url);
-  handleHttpError(response);
-  const { validators } = await response.json();
-  return validators;
-};
-
-const fetchAllValidators = async (
-  restUrl: string,
-): Promise<CosmosValidator[]> => {
-  let allValidators: CosmosValidator[] = [];
-  let validators = [];
-  do {
-    validators = await fetchValidators(restUrl, allValidators.length);
-    allValidators = [...allValidators, ...validators];
-  } while (validators.length > 0);
-  return allValidators;
-};
-
-/**
  * Returns the validator consensus address from the prefix and consensus public key.
  */
 const validatorValcons = (prefix: string, consensusPubkey: string): string =>
@@ -148,9 +79,8 @@ const syncAddressBook = async (chainId: number, chainName: string) => {
   const chainInfo = getChainInfo(chainAlias(chainName));
   assert.ok(chainInfo, `Chain not found in the registry (${chainName})`);
   const prefix = chainInfo!.bech32_prefix;
-  const retryCount = 5;
-  const restUrl = await getChainRestUrl(chainName);
-  const validators = await retry(() => fetchAllValidators(restUrl), retryCount);
+  const restUrls = (chainInfo.apis?.rest ?? []).map(({ address }) => address);
+  const validators = await fetchAllValidators(chainInfo, restUrls);
   const validatorsRows = validators.map(
     ({ operator_address, consensus_pubkey, description }) => ({
       chainId,
