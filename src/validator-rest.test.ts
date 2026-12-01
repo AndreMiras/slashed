@@ -1,7 +1,8 @@
 import { toBech32 } from "@cosmjs/encoding";
 import assert from "assert";
 
-import { ChainMetadata } from "./chain-metadata";
+import { chainAlias, ChainMetadata, getChainInfo } from "./chain-metadata";
+import supportedChains from "./chains";
 import { fetchAllValidators } from "./validator-rest";
 
 const chain: ChainMetadata = {
@@ -55,6 +56,23 @@ const mockFetch =
     fn(new URL(String(input)), init);
 
 describe("validator REST", () => {
+  it("has verified identity metadata for every deployed chain, including Nois and Gravity", () => {
+    for (const name of supportedChains) {
+      const metadata = getChainInfo(chainAlias(name));
+      assert.ok(
+        metadata?.chain_id &&
+          metadata.bech32_prefix &&
+          metadata.apis?.rest?.length,
+      );
+    }
+    assert.strictEqual(getChainInfo("nois")?.chain_id, "nois-1");
+    assert.strictEqual(getChainInfo("nois")?.bech32_prefix, "nois");
+    assert.strictEqual(
+      getChainInfo(chainAlias("gravity"))?.chain_id,
+      "gravity-bridge-3",
+    );
+  });
+
   [410, 429].forEach((status) => {
     it(`preserves HTTP ${status} without a competing or failing body read`, async () => {
       let reads = 0;

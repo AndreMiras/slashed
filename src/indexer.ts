@@ -13,6 +13,7 @@ import {
   CHAIN_NAME,
   FETCH_BATCH_SIZE,
   PROCESS_CHAIN_BATCH_SIZE,
+  REST_API_URLS,
   TENDERMINT_RPC_URLS,
 } from "./config";
 import {
@@ -79,7 +80,10 @@ const syncAddressBook = async (chainId: number, chainName: string) => {
   const chainInfo = getChainInfo(chainAlias(chainName));
   assert.ok(chainInfo, `Chain not found in the registry (${chainName})`);
   const prefix = chainInfo!.bech32_prefix;
-  const restUrls = (chainInfo.apis?.rest ?? []).map(({ address }) => address);
+  const restUrls =
+    REST_API_URLS.length > 0
+      ? REST_API_URLS
+      : (chainInfo.apis?.rest ?? []).map(({ address }) => address);
   const validators = await fetchAllValidators(chainInfo, restUrls);
   const validatorsRows = validators.map(
     ({ operator_address, consensus_pubkey, description }) => ({
