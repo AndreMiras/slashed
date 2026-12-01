@@ -120,22 +120,22 @@ const processBlockRangeChunks = async (
 /**
  * Upserts slash events to the database, ignores duplicates.
  */
-const insertSlashEvents = (
+const insertSlashEvents = async (
   chainId: number,
   slashEvents: Record<number, BlockEvent[]>,
-) => {
+): Promise<void> => {
   const slashHeights = _.sortBy(Object.keys(slashEvents).map(Number));
-  slashHeights.forEach((slashHeight: number) => {
+  for (const slashHeight of slashHeights) {
     const decodedSlashEvents = decodeSlashEvents(
       slashEvents[slashHeight],
       slashHeight,
     );
-    decodedSlashEvents.forEach(async (slashEvent) => {
+    for (const slashEvent of decodedSlashEvents) {
       await upsertValidator(chainId, slashEvent.address);
       await upsertBlock(chainId, slashEvent.blockHeight);
       await insertSlashEvent(chainId, slashEvent);
-    });
-  });
+    }
+  }
 };
 
 const getBlockTimestamp = async (
