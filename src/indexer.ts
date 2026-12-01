@@ -1,9 +1,8 @@
-import { Chain } from "@chain-registry/types";
 import { CometClient } from "@cosmjs/tendermint-rpc";
 import assert from "assert";
-import { chains } from "chain-registry";
 import _ from "lodash";
 
+import { chainAlias, getChainInfo } from "./chain-metadata";
 import {
   insertSlashEvents,
   processBlockRange,
@@ -63,17 +62,6 @@ const getEndHeight = async (rpcUrls: string[]): Promise<number> => {
   );
   return status.syncInfo.latestBlockHeight;
 };
-
-/**
- * Maps our application chain name to the chain-registry one.
- */
-const chainAlias = (chainName: string): string =>
-  ({
-    gravity: "gravitybridge",
-  })[chainName] || chainName;
-
-const getChainInfo = (chainName: string): Chain | undefined =>
-  chains.find(({ chain_name }) => chain_name === chainName);
 
 /**
  * Checks if the given REST URL is healthy by hitting the node_info endpoint.
