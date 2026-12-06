@@ -230,10 +230,7 @@ describe("persistence checkpoint ordering", () => {
       block: async () => ({ block: { header: { time: blockTime } } }),
       disconnect: () => {},
     } as unknown as CometClient;
-    mock.method(clients, "getTendermintClient", async () => ({
-      client,
-      url: rpcUrls[0],
-    }));
+    mock.method(clients, "getTendermintClient", async () => client);
     mock.method(heuristic, "findSlashEventsViaSigningInfo", async () => [
       {
         address: "fixturevalcons1address",

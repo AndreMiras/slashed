@@ -58,6 +58,7 @@ const getEndHeight = async (rpcUrls: string[]): Promise<number> => {
   const status = await retryWithRotation(
     (client: CometClient) => client.status(),
     rpcUrls,
+    { operation: "status" },
   );
   return status.syncInfo.latestBlockHeight;
 };

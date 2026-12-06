@@ -6,7 +6,19 @@ import { fromBase64, fromBech32, toBech32 } from "@cosmjs/encoding";
 import { CometClient } from "@cosmjs/tendermint-rpc";
 import assert from "assert";
 
-import { getTendermintClient, markCurrentRpcFailed } from "./clients";
+import {
+  disconnectRpcClient,
+  getTendermintClient,
+  selectRpcEndpoint,
+} from "./clients";
+import {
+  classifyRpcError,
+  getErrorStatus,
+  isRateLimitError,
+  isRetryableError,
+  RpcError,
+  RpcErrorContext,
+} from "./rpc-errors";
 
 /**
  * Handles HTTP error response, raises an exception on non OK status.
@@ -34,59 +46,6 @@ const retry = async <T>(fn: () => Promise<T>, retries = 3): Promise<T> => {
 };
 
 /**
- * Check if an error is an HTTP 429 rate limit error.
- * CosmJS errors include error.cause.status for HTTP errors.
- */
-const isRateLimitError = (error: unknown): boolean => {
-  if (error instanceof Error) {
-    // Access cause through type assertion since it's an ES2022 feature
-    const errorWithCause = error as Error & { cause?: { status?: number } };
-    if (errorWithCause.cause && errorWithCause.cause.status === 429) {
-      return true;
-    }
-  }
-  return false;
-};
-
-/**
- * Check if an error is retryable (rate limit or network error)
- */
-const isRetryableError = (error: unknown): boolean => {
-  if (isRateLimitError(error)) {
-    return true;
-  }
-
-  // Also retry on network errors, timeouts, etc.
-  if (error instanceof Error) {
-    const message = error.message.toLowerCase();
-    return (
-      message.includes("timeout") ||
-      message.includes("network") ||
-      message.includes("fetch") ||
-      message.includes("econnrefused") ||
-      message.includes("econnreset") ||
-      message.includes("socket hang up")
-    );
-  }
-
-  return false;
-};
-
-/**
- * Extract HTTP status code from error if available
- */
-const getErrorStatus = (error: unknown): number | null => {
-  if (error instanceof Error) {
-    // Access cause through type assertion since it's an ES2022 feature
-    const errorWithCause = error as Error & { cause?: { status?: number } };
-    if (errorWithCause.cause) {
-      return errorWithCause.cause.status || null;
-    }
-  }
-  return null;
-};
-
-/**
  * Options for retry with rotation
  */
 interface RetryWithRotationOptions {
@@ -94,24 +53,55 @@ interface RetryWithRotationOptions {
   initialBackoffMs?: number;
   backoffMultiplier?: number;
   maxBackoffMs?: number;
+  /** Shared by connection/version detection and the query, including bodies. */
+  attemptTimeoutMs?: number;
+  /** Includes all attempts and backoff. */
+  totalTimeoutMs?: number;
+  operation?: RpcErrorContext["operation"];
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
 }
 
-/**
- * Execute an RPC operation with retry and endpoint rotation.
- *
- * On error:
- * 1. Check if error is retryable (429, network error, etc.)
- * 2. Mark current endpoint as failed
- * 3. Wait with exponential backoff
- * 4. Rotate to next endpoint
- * 5. Retry operation
- *
- * @param fn - Function that takes a CometClient and performs RPC operation
- * @param rpcUrls - Array of RPC URLs to rotate through
- * @param options - Retry configuration options
- * @returns Result of the operation
- * @throws Error if all retries exhausted or error is not retryable
- */
+/** Abort the real transport; the race also guards late SDK/client callbacks. */
+const runRpcAttempt = async <T>(
+  fn: (client: CometClient) => Promise<T>,
+  url: string,
+  timeoutMs: number,
+  onConnected: () => void,
+): Promise<T> => {
+  const controller = new AbortController();
+  const deadlineError = new RpcError({ kind: "deadline", retryable: true });
+  let client: CometClient | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener("abort", () => reject(deadlineError), {
+      once: true,
+    });
+  });
+  const timer = setTimeout(
+    () => controller.abort(deadlineError),
+    Math.ceil(timeoutMs),
+  );
+  const work = async () => {
+    const acquired = await getTendermintClient(url, controller.signal);
+    if (controller.signal.aborted) {
+      // A late acquisition must never start another query or escape cleanup.
+      disconnectRpcClient(acquired);
+      throw deadlineError;
+    }
+    client = acquired;
+    onConnected();
+    return fn(client);
+  };
+  try {
+    return await Promise.race([work(), timeout]);
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+    if (client) disconnectRpcClient(client);
+  }
+};
+
+/** Bounded retries for existing read-only RPC calls, with attempt-local URLs. */
 const retryWithRotation = async <T>(
   fn: (client: CometClient) => Promise<T>,
   rpcUrls: string[],
@@ -122,70 +112,94 @@ const retryWithRotation = async <T>(
     initialBackoffMs = 1000,
     backoffMultiplier = 2,
     maxBackoffMs = 30000,
+    attemptTimeoutMs = 90000,
+    totalTimeoutMs = 360000,
+    operation = "query",
+    now = () => performance.now(),
+    sleep = (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
   } = options;
 
-  let lastError: unknown;
-  let backoffMs = initialBackoffMs;
-  let currentUrl: string | null = null;
+  if (
+    !Number.isInteger(maxRetries) ||
+    maxRetries < 0 ||
+    ![initialBackoffMs, maxBackoffMs].every(
+      (ms) => Number.isFinite(ms) && ms >= 0,
+    ) ||
+    ![attemptTimeoutMs, totalTimeoutMs].every(
+      (ms) => Number.isFinite(ms) && ms > 0 && ms <= 2147483647,
+    ) ||
+    !Number.isFinite(backoffMultiplier) ||
+    backoffMultiplier < 1
+  )
+    throw new RpcError({ kind: "configuration", retryable: false });
 
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+  const deadline = now() + totalTimeoutMs;
+  let backoffMs = Math.min(initialBackoffMs, maxBackoffMs);
+  let lastError = new RpcError(
+    { kind: "deadline", retryable: true },
+    {
+      operation,
+      phase: "selection",
+      endpoint: "unselected",
+      attempt: 0,
+      maxAttempts: maxRetries + 1,
+      reason: "total deadline exceeded",
+    },
+  );
+
+  for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
+    if (now() >= deadline) {
+      throw new RpcError(lastError.failure, {
+        ...lastError.context!,
+        reason: "total deadline exceeded",
+      });
+    }
+    let endpoint: ReturnType<typeof selectRpcEndpoint> | undefined;
+    let phase: RpcErrorContext["phase"] = "selection";
     try {
-      // Get next available client
-      const { client, url } = await getTendermintClient(
-        attempt === 0 ? rpcUrls : undefined,
-      );
-      currentUrl = url;
-
-      // Execute operation
-      const result = await fn(client);
-
-      // Success! Disconnect client and return result
-      client.disconnect();
+      endpoint = selectRpcEndpoint(attempt === 1 ? rpcUrls : undefined);
+      phase = "connection";
+      const attemptDeadline = Math.min(now() + attemptTimeoutMs, deadline);
+      const remaining = attemptDeadline - now();
+      if (remaining <= 0)
+        throw new RpcError({ kind: "deadline", retryable: true });
+      const result = await runRpcAttempt(fn, endpoint.url, remaining, () => {
+        if (now() >= attemptDeadline)
+          throw new RpcError({ kind: "deadline", retryable: true });
+        phase = "operation";
+      });
+      // Timers cannot interrupt synchronous SDK decoding or a blocked event loop.
+      if (now() >= attemptDeadline)
+        throw new RpcError({ kind: "deadline", retryable: true });
       return result;
     } catch (error) {
-      lastError = error;
-
-      // Get error details for logging
-      const status = getErrorStatus(error);
-      const errorType = isRateLimitError(error)
-        ? "Rate limit (429)"
-        : status
-        ? `HTTP ${status}`
-        : "Network/Unknown";
-
-      console.error(
-        `RPC error on attempt ${attempt + 1}: ${errorType}`,
-        error instanceof Error ? error.message : error,
-      );
-
-      // Check if we should retry
-      if (!isRetryableError(error)) {
-        console.error("Error is not retryable, failing immediately");
-        throw error;
-      }
-
-      // Check if we have retries left
-      if (attempt >= maxRetries) {
-        console.error("Max retries exhausted");
-        throw error;
-      }
-
-      // Mark current endpoint as failed
-      if (currentUrl) {
-        markCurrentRpcFailed(currentUrl);
-      }
-
-      // Exponential backoff
-      const actualBackoff = Math.min(backoffMs, maxBackoffMs);
-      console.log(`Waiting ${actualBackoff}ms before retry...`);
-      await new Promise((resolve) => setTimeout(resolve, actualBackoff));
-      backoffMs *= backoffMultiplier;
-
-      // Pool will automatically rotate to next URL on next getTendermintClient call
+      const failure = classifyRpcError(error);
+      if (failure.retryable) endpoint?.markFailed();
+      const remaining = deadline - now();
+      const reason: RpcErrorContext["reason"] = !failure.retryable
+        ? "permanent failure"
+        : remaining <= 0
+        ? "total deadline exceeded"
+        : attempt > maxRetries
+        ? "retries exhausted"
+        : backoffMs >= remaining
+        ? "backoff exceeds total budget"
+        : "retrying";
+      lastError = new RpcError(failure, {
+        operation,
+        phase,
+        endpoint: endpoint?.label ?? "unselected",
+        attempt,
+        maxAttempts: maxRetries + 1,
+        reason,
+      });
+      console.error(lastError.message);
+      if (reason !== "retrying") throw lastError;
+      console.log(`RPC ${operation}: waiting ${backoffMs}ms before retry`);
+      await sleep(backoffMs);
+      backoffMs = Math.min(backoffMs * backoffMultiplier, maxBackoffMs);
     }
   }
-
-  // Should never reach here, but TypeScript needs it
   throw lastError;
 };
 

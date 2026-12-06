@@ -61,6 +61,7 @@ export const querySigningInfos = async (
         height,
       }),
     rpcUrls,
+    { operation: "abciQuery" },
   );
 
   return QuerySigningInfosResponse.decode(response.value);
@@ -115,6 +116,7 @@ export const querySigningInfo = async (
           height,
         }),
       rpcUrls,
+      { operation: "abciQuery" },
     );
 
     const decoded = QuerySigningInfoResponse.decode(response.value);

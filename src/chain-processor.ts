@@ -54,6 +54,7 @@ const getSlashEvents = async (
       async (client) =>
         client.blockResults(height) as Promise<BlockResultsResponse>,
       rpcUrls,
+      { operation: "blockResults" },
     ),
   );
   const blockResultsList = await Promise.all(promises);
@@ -145,6 +146,7 @@ const getBlockTimestamp = async (
   const blockResponse = await retryWithRotation(
     (client) => client.block(height),
     rpcUrls,
+    { operation: "block" },
   );
   return new Date(blockResponse.block.header.time.getTime());
 };
