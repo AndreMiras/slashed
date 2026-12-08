@@ -11,6 +11,7 @@ import {
 } from "@cosmjs/tendermint-rpc";
 
 import { classifyRpcError, RpcError } from "./rpc-errors";
+import { getRpcMinIntervalMs, paceRpcRequest } from "./rpc-pacing";
 
 /**
  * Pool of RPC endpoints with round-robin rotation
@@ -115,7 +116,11 @@ const selectRpcEndpoint = (urls?: string[]) => {
  * Use the SDK's RpcClient extension point so one attempt signal covers version
  * detection, requests, and response consumption. No error bodies are read.
  */
-const createRpcTransport = (url: string, signal: AbortSignal): RpcClient => {
+const createRpcTransport = (
+  url: string,
+  signal: AbortSignal,
+  minRequestIntervalMs: number,
+): RpcClient => {
   try {
     if (!["http:", "https:"].includes(new URL(url).protocol)) throw new Error();
   } catch {
@@ -133,12 +138,18 @@ const createRpcTransport = (url: string, signal: AbortSignal): RpcClient => {
     },
     execute: async (request) => {
       requestSignal.throwIfAborted();
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(request),
-        signal: requestSignal,
-      });
+      const response = await paceRpcRequest(
+        url,
+        minRequestIntervalMs,
+        requestSignal,
+        () =>
+          fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(request),
+            signal: requestSignal,
+          }),
+      );
       if (!response.ok) {
         void response.body?.cancel().catch(() => {});
         throw new RpcError(classifyRpcError({ status: response.status }));
@@ -182,8 +193,9 @@ const disconnectRpcClient = (client: CometClient): void => {
 const getTendermintClient = async (
   url: string,
   signal: AbortSignal,
+  minRequestIntervalMs = getRpcMinIntervalMs(),
 ): Promise<CometClient> => {
-  const transport = createRpcTransport(url, signal);
+  const transport = createRpcTransport(url, signal, minRequestIntervalMs);
   const provisional = Tendermint37Client.create(transport);
   try {
     const version = (await provisional.status()).nodeInfo.version;

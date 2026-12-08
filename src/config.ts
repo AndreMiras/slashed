@@ -4,6 +4,7 @@
 import assert from "assert";
 import * as dotenv from "dotenv";
 
+import { getRpcMinIntervalMs } from "./rpc-pacing";
 import { getEnvVariable } from "./utils";
 
 dotenv.config();
@@ -25,6 +26,7 @@ const parseRpcUrls = (envValue: string): string[] => {
 const TENDERMINT_RPC_URLS = parseRpcUrls(TENDERMINT_RPC_URL);
 // Optional REST-only override list. Never infer LCD/REST URLs from RPC URLs.
 const REST_API_URLS = parseRpcUrls(process.env.REST_API_URL ?? "");
+const RPC_MIN_INTERVAL_MS = getRpcMinIntervalMs();
 const FETCH_BATCH_SIZE = Number(process.env.FETCH_BATCH_SIZE ?? 100);
 assert.ok(!isNaN(FETCH_BATCH_SIZE));
 const PROCESS_CHAIN_BATCH_SIZE = Number(
@@ -38,6 +40,7 @@ export {
   parseRpcUrls,
   PROCESS_CHAIN_BATCH_SIZE,
   REST_API_URLS,
+  RPC_MIN_INTERVAL_MS,
   TENDERMINT_RPC_URL,
   TENDERMINT_RPC_URLS,
 };

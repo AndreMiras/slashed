@@ -19,6 +19,7 @@ import {
   RpcError,
   RpcErrorContext,
 } from "./rpc-errors";
+import { getRpcMinIntervalMs } from "./rpc-pacing";
 
 /**
  * Handles HTTP error response, raises an exception on non OK status.
@@ -57,6 +58,8 @@ interface RetryWithRotationOptions {
   attemptTimeoutMs?: number;
   /** Includes all attempts and backoff. */
   totalTimeoutMs?: number;
+  /** Shared per endpoint, including initialization and concurrent operations. */
+  minRequestIntervalMs?: number;
   operation?: RpcErrorContext["operation"];
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -67,6 +70,7 @@ const runRpcAttempt = async <T>(
   fn: (client: CometClient) => Promise<T>,
   url: string,
   timeoutMs: number,
+  minRequestIntervalMs: number,
   onConnected: () => void,
 ): Promise<T> => {
   const controller = new AbortController();
@@ -82,7 +86,11 @@ const runRpcAttempt = async <T>(
     Math.ceil(timeoutMs),
   );
   const work = async () => {
-    const acquired = await getTendermintClient(url, controller.signal);
+    const acquired = await getTendermintClient(
+      url,
+      controller.signal,
+      minRequestIntervalMs,
+    );
     if (controller.signal.aborted) {
       // A late acquisition must never start another query or escape cleanup.
       disconnectRpcClient(acquired);
@@ -114,6 +122,7 @@ const retryWithRotation = async <T>(
     maxBackoffMs = 30000,
     attemptTimeoutMs = 90000,
     totalTimeoutMs = 360000,
+    minRequestIntervalMs = getRpcMinIntervalMs(),
     operation = "query",
     now = () => performance.now(),
     sleep = (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
@@ -122,6 +131,9 @@ const retryWithRotation = async <T>(
   if (
     !Number.isInteger(maxRetries) ||
     maxRetries < 0 ||
+    !Number.isInteger(minRequestIntervalMs) ||
+    minRequestIntervalMs < 0 ||
+    minRequestIntervalMs > 2147483647 ||
     ![initialBackoffMs, maxBackoffMs].every(
       (ms) => Number.isFinite(ms) && ms >= 0,
     ) ||
@@ -163,11 +175,17 @@ const retryWithRotation = async <T>(
       const remaining = attemptDeadline - now();
       if (remaining <= 0)
         throw new RpcError({ kind: "deadline", retryable: true });
-      const result = await runRpcAttempt(fn, endpoint.url, remaining, () => {
-        if (now() >= attemptDeadline)
-          throw new RpcError({ kind: "deadline", retryable: true });
-        phase = "operation";
-      });
+      const result = await runRpcAttempt(
+        fn,
+        endpoint.url,
+        remaining,
+        minRequestIntervalMs,
+        () => {
+          if (now() >= attemptDeadline)
+            throw new RpcError({ kind: "deadline", retryable: true });
+          phase = "operation";
+        },
+      );
       // Timers cannot interrupt synchronous SDK decoding or a blocked event loop.
       if (now() >= attemptDeadline)
         throw new RpcError({ kind: "deadline", retryable: true });

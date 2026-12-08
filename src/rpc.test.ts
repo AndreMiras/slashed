@@ -12,6 +12,7 @@ import assert from "assert";
 
 import * as clients from "./clients";
 import { RpcError } from "./rpc-errors";
+import { resetRpcRequestPacing } from "./rpc-pacing";
 import {
   getErrorStatus,
   isRateLimitError,
@@ -81,6 +82,23 @@ const fetchFixture = (
     fn(String(input), JSON.parse(String(init.body)), init.signal!),
   );
 
+const withPacingClock = async (
+  check: (advance: (ms: number) => Promise<void>) => Promise<void>,
+) => {
+  let clock = 0;
+  mock.timers.enable({ apis: ["setTimeout"] });
+  mock.method(performance, "now", () => clock);
+  try {
+    await check(async (ms) => {
+      clock += ms;
+      mock.timers.tick(ms);
+      await nextTurn();
+    });
+  } finally {
+    mock.timers.reset();
+  }
+};
+
 describe("RPC transient failures", () => {
   let logs: string[];
   let unhandled: unknown[];
@@ -89,6 +107,7 @@ describe("RPC transient failures", () => {
   };
   beforeEach(() => {
     clients.resetRpcPool();
+    resetRpcRequestPacing();
     logs = [];
     unhandled = [];
     process.on("unhandledRejection", onUnhandled);
@@ -103,6 +122,7 @@ describe("RPC transient failures", () => {
     process.removeListener("unhandledRejection", onUnhandled);
     mock.restoreAll();
     clients.resetRpcPool();
+    resetRpcRequestPacing();
     assert.deepStrictEqual(
       unhandled,
       [],
@@ -580,6 +600,164 @@ describe("RPC transient failures", () => {
     } finally {
       mock.timers.reset();
     }
+  });
+
+  it("paces initialization and concurrent operations through one shared endpoint budget", async () => {
+    await withPacingClock(async (advance) => {
+      const starts: number[] = [];
+      fetchFixture((_url, request) => {
+        const now = performance.now();
+        const tooSoon = starts.length > 0 && now - starts.at(-1)! < 50;
+        starts.push(now);
+        return tooSoon
+          ? new Response(null, { status: 429 })
+          : new Response(rpcJson(request.id, statusResult()));
+      });
+      const results = Promise.all([
+        retryWithRotation((client) => client.status(), [urls[0]], {
+          ...fast,
+          minRequestIntervalMs: 50,
+        }),
+        retryWithRotation((client) => client.status(), [urls[0]], {
+          ...fast,
+          minRequestIntervalMs: 50,
+        }),
+      ]);
+      await nextTurn();
+      assert.deepStrictEqual(starts, [0]);
+      await advance(50);
+      await advance(50);
+      await advance(50);
+      assert.ok(
+        (await results).every(
+          (status) => status.syncInfo.latestBlockHeight === 10,
+        ),
+      );
+      assert.deepStrictEqual(starts, [0, 50, 100, 150]);
+      assert.ok(!logs.some((log) => log.includes("429")));
+    });
+  });
+
+  it("paces separate endpoints independently", async () => {
+    await withPacingClock(async (advance) => {
+      const starts: Record<string, number[]> = {};
+      fetchFixture((url, request) => {
+        (starts[url] ??= []).push(performance.now());
+        return new Response(rpcJson(request.id, statusResult()));
+      });
+      const a = await clients.getTendermintClient(
+        urls[0],
+        new AbortController().signal,
+        50,
+      );
+      const b = await clients.getTendermintClient(
+        urls[1],
+        new AbortController().signal,
+        50,
+      );
+      const queries = Promise.all([a.status(), b.status()]);
+      await nextTurn();
+      assert.deepStrictEqual(starts, { [urls[0]]: [0], [urls[1]]: [0] });
+      await advance(50);
+      await queries;
+      assert.deepStrictEqual(starts, {
+        [urls[0]]: [0, 50],
+        [urls[1]]: [0, 50],
+      });
+      a.disconnect();
+      b.disconnect();
+    });
+  });
+
+  it("retains endpoint spacing after a failed connection and blacklist reset", async () => {
+    await withPacingClock(async (advance) => {
+      const starts: number[] = [];
+      fetchFixture((_url, request) => {
+        starts.push(performance.now());
+        return starts.length === 1
+          ? new Response(null, { status: 502 })
+          : new Response(rpcJson(request.id, statusResult()));
+      });
+      const result = retryWithRotation((client) => client.status(), [urls[0]], {
+        ...fast,
+        minRequestIntervalMs: 50,
+      });
+      await nextTurn();
+      await advance(50);
+      await advance(50);
+      assert.strictEqual((await result).syncInfo.latestBlockHeight, 10);
+      assert.deepStrictEqual(starts, [0, 50, 100]);
+    });
+  });
+
+  it("cancels a queued client without consuming a slot or overtaking an earlier request", async () => {
+    await withPacingClock(async (advance) => {
+      const starts: number[] = [];
+      fetchFixture((_url, request) => {
+        starts.push(performance.now());
+        return new Response(rpcJson(request.id, statusResult()));
+      });
+      const first = await clients.getTendermintClient(
+        urls[0],
+        new AbortController().signal,
+        50,
+      );
+      const active = first.status();
+      const controller = new AbortController();
+      const canceled = assert.rejects(
+        clients.getTendermintClient(urls[0], controller.signal, 50),
+        RpcError,
+      );
+      await nextTurn();
+      controller.abort();
+      await canceled;
+      const following = clients.getTendermintClient(
+        urls[0],
+        new AbortController().signal,
+        50,
+      );
+      await advance(49);
+      assert.deepStrictEqual(starts, [0]);
+      await advance(1);
+      await active;
+      assert.deepStrictEqual(starts, [0, 50]);
+      await advance(50);
+      const last = await following;
+      assert.deepStrictEqual(starts, [0, 50, 100]);
+      first.disconnect();
+      last.disconnect();
+    });
+  });
+
+  it("counts pacing waits against the total RPC deadline and starts no late request", async () => {
+    await withPacingClock(async (advance) => {
+      const starts: number[] = [];
+      fetchFixture((_url, request) => {
+        starts.push(performance.now());
+        return new Response(rpcJson(request.id, statusResult()));
+      });
+      const first = await clients.getTendermintClient(
+        urls[0],
+        new AbortController().signal,
+        50,
+      );
+      const rejected = assert.rejects(
+        retryWithRotation((client) => client.status(), [urls[0]], {
+          ...fast,
+          maxRetries: 0,
+          attemptTimeoutMs: 100,
+          totalTimeoutMs: 20,
+          minRequestIntervalMs: 50,
+        }),
+        /connection.*total deadline exceeded/,
+      );
+      await nextTurn();
+      await advance(20);
+      await rejected;
+      await advance(100);
+      assert.deepStrictEqual(starts, [0]);
+      first.disconnect();
+    });
   });
 
   const assertStalledTransport = async (
