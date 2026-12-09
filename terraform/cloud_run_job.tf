@@ -1,3 +1,16 @@
+locals {
+  indexer_env_defaults = {
+    FETCH_BATCH_SIZE         = "10"
+    PROCESS_CHAIN_BATCH_SIZE = "100"
+  }
+  indexer_chain_env_overrides = {
+    cosmoshub = {
+      FETCH_BATCH_SIZE    = "1"
+      RPC_MIN_INTERVAL_MS = "1500"
+    }
+  }
+}
+
 resource "google_cloud_run_v2_job" "indexer" {
   for_each = toset(var.chains)
   name     = "${var.service_name}-indexer-${each.key}-cloud-run-job"
@@ -45,13 +58,15 @@ resource "google_cloud_run_v2_job" "indexer" {
             }
           }
         }
-        env {
-          name  = "FETCH_BATCH_SIZE"
-          value = 10
-        }
-        env {
-          name  = "PROCESS_CHAIN_BATCH_SIZE"
-          value = 100
+        dynamic "env" {
+          for_each = merge(
+            local.indexer_env_defaults,
+            lookup(local.indexer_chain_env_overrides, each.key, {})
+          )
+          content {
+            name  = env.key
+            value = env.value
+          }
         }
       }
     }
