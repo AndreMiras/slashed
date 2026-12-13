@@ -78,6 +78,17 @@ variable "run_job_timeout" {
   default     = 50
 }
 
+variable "scheduler_paused_by_chain" {
+  type        = map(bool)
+  description = "Per-chain Scheduler pause policy; omitted chains retain the enabled default."
+  default     = {}
+
+  validation {
+    condition     = alltrue([for chain in keys(var.scheduler_paused_by_chain) : contains(var.chains, chain)])
+    error_message = "Scheduler pause keys must belong to chains."
+  }
+}
+
 locals {
   indexer_image = "${var.registry_region}-docker.pkg.dev/${var.project}/${var.repository_id}/${var.indexer_image}:${var.image_tag}"
 }

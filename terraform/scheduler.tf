@@ -2,6 +2,7 @@ resource "google_cloud_scheduler_job" "indexer" {
   for_each    = toset(var.chains)
   name        = "${var.service_name}-indexer-${each.key}-scheduler-job"
   description = "Run the ${each.key} indexer Cloud Run job"
+  paused      = lookup(var.scheduler_paused_by_chain, each.key, false)
   # hourly
   schedule = "0 * * * *"
   http_target {

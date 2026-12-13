@@ -1,6 +1,9 @@
 # Written by Terraform
 .terraform*
 terraform.tfstate*
+/terraform/*.tfvars
+/terraform/*.tfvars.json
+/terraform/*.tfplan
 
 # Environment
 .env

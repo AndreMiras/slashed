@@ -5,8 +5,15 @@ locals {
   }
   indexer_chain_env_overrides = {
     cosmoshub = {
-      FETCH_BATCH_SIZE    = "1"
-      RPC_MIN_INTERVAL_MS = "1500"
+      FETCH_BATCH_SIZE               = "1"
+      RPC_MIN_INTERVAL_MS            = "1500"
+      CATCHUP_WINDOW_HEIGHTS         = "10000"
+      CATCHUP_INVOCATION_BUDGET_MS   = "2400000"
+      CATCHUP_WINDOW_BUDGET_MS       = "600000"
+      CATCHUP_LEASE_MS               = "300000"
+      CATCHUP_RENEW_INTERVAL_MS      = "60000"
+      CATCHUP_MAX_TRANSITIONS        = "8"
+      CATCHUP_SEQUENTIAL_MAX_HEIGHTS = "100"
     }
   }
 }

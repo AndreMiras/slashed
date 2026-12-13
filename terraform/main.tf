@@ -1,4 +1,13 @@
 terraform {
+  required_version = ">= 1.9.0"
+
+  required_providers {
+    google = {
+      source  = "hashicorp/google"
+      version = "4.79.0"
+    }
+  }
+
   backend "gcs" {
     bucket      = "slashed-bucket-tfstate"
     prefix      = "terraform/state"

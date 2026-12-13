@@ -1,0 +1,15 @@
+# Copy to cosmoshub.tfvars and reconcile EVERY pause with the live Scheduler state.
+# This example preserves the seven operational pauses recorded on 2026-12-13.
+# Keep Cosmoshub paused during cutover; set only its entry false after acceptance.
+scheduler_paused_by_chain = {
+  bostrom    = true
+  canto      = true
+  chihuahua  = false
+  composable = true
+  cosmoshub  = true
+  evmos      = true
+  gravity    = false
+  kujira     = true
+  meme       = true
+  nois       = true
+}
