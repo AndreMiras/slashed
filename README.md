@@ -79,6 +79,11 @@ docker run -i --env=PGPASSWORD --add-host=host.docker.internal:host-gateway \
 npm run test
 ```
 
+Database protocol tests use Docker and their own disposable Postgres/PostgREST
+stack: `npm run test:integration`. It checks locally generated types; regenerate
+with `npm run test:integration -- --write-types`.
+See [integration setup and review](tests/integration/README.md).
+
 ## How it works
 
 It works by querying the `block_results` RPC endpoint for each blocks and look for a slash event.

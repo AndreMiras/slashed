@@ -1,0 +1,121 @@
+{
+  "provenance": "observed_summary",
+  "sources": [
+    {
+      "id": "discovery",
+      "path": ".tools/gcp-readonly/cosmoshub-window-verification-2026-12-12T23-48-39-860Z.json",
+      "collectedAt": "2026-12-12T23:48:39.860Z",
+      "sha256": "a348a779f8ecb76a7bebe336239fd45524e933293f18e64624382b42aafa1a18"
+    },
+    {
+      "id": "bracket_and_comparison",
+      "path": ".tools/gcp-readonly/cosmoshub-window-verification-2026-12-12T23-51-42-278Z.json",
+      "collectedAt": "2026-12-12T23:51:42.278Z",
+      "sha256": "c4f14a1e72bea33460a265e3266fff5599a68b0641afa72bc3546eb2542e705c"
+    },
+    {
+      "id": "event_source",
+      "path": ".tools/gcp-readonly/cosmoshub-candidate-event-source-2026-12-12T23-53-52-590Z.json",
+      "collectedAt": "2026-12-12T23:53:52.590Z",
+      "sha256": "e5eb589b10ffda27c447b06b2e631e609c2f296fc4e65f1378a4835fa55c5f7e"
+    }
+  ],
+  "networkId": "cosmoshub-4",
+  "window": { "baseHeight": 29810420, "endHeight": 29820419 },
+  "validator": "cosmosvalcons1xde5ku0a70qnen8s3fctnypg4gj206p8um2u7s",
+  "discoveryProbe": {
+    "elapsedMs": 123092,
+    "fatalKind": "probe_validation_or_budget",
+    "endpointBlocks": [],
+    "completedWindow": false
+  },
+  "followupProbe": {
+    "reusedPriorDiscovery": true,
+    "discoveryElapsedMs": 0,
+    "completedWindow": false
+  },
+  "bracket": {
+    "before": { "height": 29813626, "seconds": "1771179621", "nanos": null },
+    "after": { "height": 29813627, "seconds": "1771281767", "nanos": null },
+    "abciCode": 0,
+    "returnedHeightsMatched": true
+  },
+  "event": {
+    "height": 29813627,
+    "transactionIndex": 0,
+    "transactionCode": 0,
+    "transactionEventCount": 22,
+    "originalEventIndex": null,
+    "type": "execute_consumer_chain_slash",
+    "attributes": [
+      { "key": "module", "value": "provider" },
+      {
+        "key": "validator_address",
+        "value": "cosmosvalcons1xde5ku0a70qnen8s3fctnypg4gj206p8um2u7s"
+      },
+      { "key": "infraction_type", "value": "INFRACTION_DOWNTIME" },
+      { "key": "infraction_height", "value": "29813401" },
+      { "key": "valset_update_id", "value": "5985621" },
+      { "key": "msg_index", "value": "1" }
+    ]
+  },
+  "header": {
+    "height": 29813627,
+    "networkId": "cosmoshub-4",
+    "time": "2026-02-16T22:32:47.623Z",
+    "originalNanos": null,
+    "hash": null,
+    "transactionHash": null
+  },
+  "coverageLimitations": {
+    "fullProtobufSnapshotsRetained": false,
+    "fullRawBlockResponsesRetained": false,
+    "allVerificationAndBoundaryTransactionSourcesChecked": false,
+    "databaseReceipt": null
+  },
+  "repeatedValidatorSnapshots": [
+    { "height": 29810420, "seconds": "1771179621", "nanos": null },
+    { "height": 29820419, "seconds": "1771281767", "nanos": null },
+    { "height": 29860419, "seconds": "1771484501", "nanos": null },
+    { "height": 29910419, "seconds": "1771788177", "nanos": null }
+  ],
+  "comparison": {
+    "heights": [29810420, 29860419, 29910419],
+    "snapshotEntries": [524, 528, 532],
+    "wholeChangedAddresses": [
+      "cosmosvalcons1pwtvd6xc0aa7t84nrgkfr507lumm3wth22n2e9",
+      "cosmosvalcons1rplrxexxkdslg3yn28n0ee7dajtmggnddnzgr0",
+      "cosmosvalcons1xde5ku0a70qnen8s3fctnypg4gj206p8um2u7s",
+      "cosmosvalcons1xlpffku93h3me6dc9r657rkygc8ql3dtxasg27",
+      "cosmosvalcons1dnuy2y503nhylek6dspadfurzdy73nedcsdxtg",
+      "cosmosvalcons1wdx5ghv9gkfua7uw7rzy86fr3ur7waa2dtyegj",
+      "cosmosvalcons10fwt4zu59u3w7qd2en9xflhhr77hz02a6na5rm",
+      "cosmosvalcons13l3ul7n2q7cf8ezphwzd5xmd406n473d8t9apq",
+      "cosmosvalcons16qk0rnrnw8txh2yqaup5m30tey872f2lqkm4af",
+      "cosmosvalcons16w7zdvdfmmyd26c28w8v6gc3pmzv63d823y70l",
+      "cosmosvalcons1a4gfu7qf0cfsd2glah5wskm46p4amahrjvtw2p",
+      "cosmosvalcons172kfnswvp9rlg2hzjw9lct4dtm6evvp8hxzl79",
+      "cosmosvalcons1lqqg8vvrcsqejfw89d05stezg6kz6su5a0ys2f",
+      "cosmosvalcons1lrjsx2uc6hfjgshrykmfwz6rfa6juyf7gszn2c"
+    ],
+    "firstChangedAddresses": [
+      "cosmosvalcons1pwtvd6xc0aa7t84nrgkfr507lumm3wth22n2e9",
+      "cosmosvalcons1rplrxexxkdslg3yn28n0ee7dajtmggnddnzgr0",
+      "cosmosvalcons1xde5ku0a70qnen8s3fctnypg4gj206p8um2u7s",
+      "cosmosvalcons1xlpffku93h3me6dc9r657rkygc8ql3dtxasg27",
+      "cosmosvalcons1dnuy2y503nhylek6dspadfurzdy73nedcsdxtg",
+      "cosmosvalcons13l3ul7n2q7cf8ezphwzd5xmd406n473d8t9apq",
+      "cosmosvalcons16w7zdvdfmmyd26c28w8v6gc3pmzv63d823y70l",
+      "cosmosvalcons1a4gfu7qf0cfsd2glah5wskm46p4amahrjvtw2p",
+      "cosmosvalcons1lrjsx2uc6hfjgshrykmfwz6rfa6juyf7gszn2c"
+    ],
+    "secondChangedAddresses": [
+      "cosmosvalcons1xde5ku0a70qnen8s3fctnypg4gj206p8um2u7s",
+      "cosmosvalcons1wdx5ghv9gkfua7uw7rzy86fr3ur7waa2dtyegj",
+      "cosmosvalcons10fwt4zu59u3w7qd2en9xflhhr77hz02a6na5rm",
+      "cosmosvalcons16qk0rnrnw8txh2yqaup5m30tey872f2lqkm4af",
+      "cosmosvalcons172kfnswvp9rlg2hzjw9lct4dtm6evvp8hxzl79",
+      "cosmosvalcons1lqqg8vvrcsqejfw89d05stezg6kz6su5a0ys2f"
+    ]
+  }
+}

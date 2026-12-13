@@ -7,13 +7,14 @@
     "dev": "ts-node src/indexer.ts",
     "dev:debug": "node --inspect -r ts-node/register src/indexer.ts",
     "prod": "node dist/indexer.js",
-    "lint:prettier": "prettier --check 'src/**/*.{ts,sql}' '.github/**/*.yml' *.{md,mjs}",
-    "format:prettier": "prettier --write 'src/**/*.{ts,sql}' '.github/**/*.yml' *.{md,mjs}",
-    "lint:eslint": "eslint src",
-    "format:eslint": "eslint --fix src",
+    "lint:prettier": "prettier --check 'src/**/*.{ts,sql}' 'tests/integration/**/*.{ts,sql,cjs,json,yml,md}' '.github/**/*.yml' *.{md,mjs}",
+    "format:prettier": "prettier --write 'src/**/*.{ts,sql}' 'tests/integration/**/*.{ts,sql,cjs,json,yml,md}' '.github/**/*.yml' *.{md,mjs}",
+    "lint:eslint": "eslint src 'tests/integration/**/*.ts' && tsc -p tests/integration/tsconfig.json",
+    "format:eslint": "eslint --fix src 'tests/integration/**/*.ts'",
     "lint": "npm run lint:prettier && npm run lint:eslint",
     "format": "npm run format:prettier && npm run format:eslint",
     "test": "mocha --require ts-node/register src/*.test.ts",
+    "test:integration": "node tests/integration/run.cjs",
     "test:debug": "mocha --require ts-node/register/transpile-only --inspect src/*.test.ts",
     "supabase": "supabase --workdir src",
     "supabase:gen:types": "supabase --workdir src gen types typescript --local > src/supabase/database.types.ts",
@@ -28,6 +29,17 @@
   "prettier": {
     "plugins": [
       "prettier-plugin-sql"
+    ],
+    "overrides": [
+      {
+        "files": [
+          "src/supabase/migrations/20261214*.sql",
+          "tests/integration/*.sql"
+        ],
+        "options": {
+          "language": "postgresql"
+        }
+      }
     ]
   },
   "devDependencies": {
@@ -36,6 +48,7 @@
     "@types/lodash": "^4.14.195",
     "@types/mocha": "^10.0.6",
     "@types/node": "^22.10.2",
+    "@types/pg": "^8.23.1",
     "@typescript-eslint/eslint-plugin": "^8.18.0",
     "@typescript-eslint/parser": "^8.18.0",
     "eslint": "^9.17.0",
@@ -43,6 +56,7 @@
     "eslint-plugin-prettier": "^5.2.1",
     "eslint-plugin-simple-import-sort": "^12.1.1",
     "mocha": "^10.4.0",
+    "pg": "^8.23.1",
     "prettier": "^3.0.0",
     "prettier-plugin-sql": "^0.15.1",
     "sql-formatter": "^12.2.4",

@@ -1,0 +1,27 @@
+services:
+  db:
+    image: postgres:15.10-alpine
+    environment:
+      POSTGRES_DB: slashed_catchup_test
+      POSTGRES_PASSWORD: disposable-catchup-only
+    command: [postgres, -c, slashed.test_stack=cosmoshub-catchup-disposable]
+    ports: ["127.0.0.1:55422:5432"]
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U postgres -d slashed_catchup_test"]
+      interval: 1s
+      timeout: 5s
+      retries: 60
+  api:
+    image: postgrest/postgrest:v12.2.3
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://authenticator:disposable-api-only@db:5432/slashed_catchup_test
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: local-disposable-catchup-jwt-secret-at-least-32-characters
+      PGRST_DB_MAX_ROWS: 1000
+      PGRST_DB_CHANNEL_ENABLED: "true"
+    ports: ["127.0.0.1:55421:3000"]
