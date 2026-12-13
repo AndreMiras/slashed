@@ -987,12 +987,16 @@ set
 -- Explicit ACLs override Supabase's permissive function default grants.
 grant create on schema public to indexer_window_writer;
 
+-- Non-superuser migration administrators need membership to transfer ownership.
+-- Keep it local to this transaction's ownership/ACL work, not an API role grant.
 do $$ declare f record; begin
+  execute format('grant indexer_window_writer to %I',current_user);
   for f in select p.oid::regprocedure as signature from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = any(array['read_chain_work','claim_chain_work','open_work_window','renew_chain_work','subdivide_work_window','commit_work_window','release_chain_work','read_window_receipt','read_window_evidence']) loop
     execute format('alter function %s owner to indexer_window_writer',f.signature);
     execute format('revoke all on function %s from public,anon,authenticated,service_role',f.signature);
     execute format('grant execute on function %s to service_role',f.signature);
   end loop;
+  execute format('revoke indexer_window_writer from %I',current_user);
 end $$;
 
 revoke create on schema public

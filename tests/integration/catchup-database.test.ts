@@ -39,8 +39,25 @@ describe("disposable Postgres 15 / service-role PostgREST catch-up protocol", ()
   let chainId: number;
   before(async () => {
     admin = await connectAdmin();
-    await installLegacySchema(admin);
-    await admin.query(migrationSql(protocolMigration));
+    // Supabase's migration administrator can create roles, but is not a
+    // superuser. Own the legacy schema through that role too, so installation
+    // cannot accidentally depend on the disposable postgres superuser.
+    await admin.query(`create role test_migration_admin nologin inherit createrole nosuperuser nobypassrls;
+      grant create on database slashed_catchup_test to test_migration_admin;
+      alter schema public owner to test_migration_admin;
+      alter schema extensions owner to test_migration_admin;
+      grant usage on schema test_support to test_migration_admin;
+      grant set on parameter "pgrst.db_pre_request" to test_migration_admin;
+      alter default privileges for role test_migration_admin in schema public grant all on tables to anon,authenticated,service_role;
+      alter default privileges for role test_migration_admin in schema public grant all on sequences to anon,authenticated,service_role;
+      alter default privileges for role test_migration_admin in schema public grant all on functions to anon,authenticated,service_role;
+      set role test_migration_admin`);
+    try {
+      await installLegacySchema(admin);
+      await admin.query(migrationSql(protocolMigration));
+    } finally {
+      await admin.query("rollback; reset role");
+    }
     await admin.query(
       "insert into public.chains(name) values('cosmoshub'),('kujira')",
     );
@@ -54,6 +71,39 @@ describe("disposable Postgres 15 / service-role PostgREST catch-up protocol", ()
   });
   after(async () => {
     await admin?.end();
+  });
+
+  it("installs with a non-superuser administrator and revokes temporary writer membership", async () => {
+    const installer = (
+      await admin.query(
+        "select rolsuper,rolcreaterole from pg_roles where rolname='test_migration_admin'",
+      )
+    ).rows[0];
+    assert.deepEqual(installer, { rolsuper: false, rolcreaterole: true });
+    assert.equal(
+      (
+        await admin.query(
+          "select pg_get_userbyid(nspowner) as owner from pg_namespace where nspname='indexer'",
+        )
+      ).rows[0].owner,
+      "test_migration_admin",
+    );
+    assert.deepEqual(
+      (
+        await admin.query(
+          "select pg_get_userbyid(proowner) as owner,prosecdef from pg_proc where oid='public.claim_chain_work(jsonb)'::regprocedure",
+        )
+      ).rows[0],
+      { owner: "indexer_window_writer", prosecdef: true },
+    );
+    assert.equal(
+      (
+        await admin.query(
+          "select count(*)::int as n from pg_auth_members where roleid='indexer_window_writer'::regrole",
+        )
+      ).rows[0].n,
+      0,
+    );
   });
 
   it("rolls failed activation back atomically, then preserves the non-default cursor and legacy coverage", async () => {
