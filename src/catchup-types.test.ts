@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { mock } from "node:test";
 
 import assert from "assert";
@@ -321,6 +321,13 @@ describe("offline Cosmoshub fixture provenance", () => {
     assert.strictEqual(observed.bracket.after.nanos, null);
     assert.strictEqual(observed.event.originalEventIndex, null);
     assert.strictEqual(observed.header.originalNanos, null);
+    assert.strictEqual(observed.header.hash, null);
+    assert.strictEqual(observed.header.transactionHash, null);
+    assert.ok(
+      observed.repeatedValidatorSnapshots.every(
+        ({ nanos }: { nanos: unknown }) => nanos === null,
+      ),
+    );
     assert.strictEqual(observed.discoveryProbe.completedWindow, false);
     assert.strictEqual(
       observed.discoveryProbe.fatalKind,
@@ -328,7 +335,12 @@ describe("offline Cosmoshub fixture provenance", () => {
     );
     assert.strictEqual(observed.followupProbe.reusedPriorDiscovery, true);
     assert.strictEqual(observed.followupProbe.discoveryElapsedMs, 0);
-    assert.strictEqual(observed.coverageLimitations.databaseReceipt, null);
+    assert.deepStrictEqual(observed.coverageLimitations, {
+      fullProtobufSnapshotsRetained: false,
+      fullRawBlockResponsesRetained: false,
+      allVerificationAndBoundaryTransactionSourcesChecked: false,
+      databaseReceipt: null,
+    });
     assert.strictEqual(synthetic.provenance, "synthetic_supplement");
     assert.notStrictEqual(synthetic.originalEventIndex, 0);
     assert.ok(
@@ -338,6 +350,92 @@ describe("offline Cosmoshub fixture provenance", () => {
       synthetic.checkedHeights,
       [29810420, 29813625, 29813626, 29813627, 29813628, 29813629, 29820419],
     );
+  });
+
+  it("keeps the documented source inventory consistent with fixture metadata", () => {
+    const readme = readFileSync(
+      join(__dirname, "fixtures/cosmoshub-catchup/README.md"),
+      "utf8",
+    );
+    const rows = readme
+      .split("\n")
+      .filter((line) => /^\|\s*`cosmoshub-/.test(line))
+      .map((line) =>
+        line
+          .split("|")
+          .slice(1, -1)
+          .map((cell) => cell.trim().replace(/`/g, "")),
+      );
+    assert.deepStrictEqual(
+      rows,
+      observed.sources.map(
+        (source: { path: string; collectedAt: string; sha256: string }) => [
+          basename(source.path),
+          source.collectedAt,
+          source.sha256,
+        ],
+      ),
+    );
+  });
+
+  it("keeps every reconstructed height and nanos provenance label tied to retained facts", () => {
+    const history: {
+      fromHeight: number;
+      heightProvenance: string;
+      nanosProvenance: string;
+      nanos: number;
+    }[] = synthetic.monotonicHistory;
+    assert.deepStrictEqual(
+      history.map(({ fromHeight, heightProvenance, nanosProvenance }) => ({
+        fromHeight,
+        heightProvenance,
+        nanosProvenance,
+      })),
+      [
+        {
+          fromHeight: observed.window.baseHeight,
+          heightProvenance: "observed_baseline",
+          nanosProvenance: "synthetic",
+        },
+        {
+          fromHeight: observed.bracket.after.height,
+          heightProvenance: "observed_bracket",
+          nanosProvenance: "synthetic",
+        },
+        {
+          fromHeight: 29840000,
+          heightProvenance: "synthetic",
+          nanosProvenance: "synthetic",
+        },
+        {
+          fromHeight: 29880000,
+          heightProvenance: "synthetic",
+          nanosProvenance: "synthetic",
+        },
+      ],
+    );
+    assert.strictEqual(
+      observed.bracket.before.height + 1,
+      observed.bracket.after.height,
+    );
+    assert.ok(history.every(({ nanos }) => nanos === synthetic.jailDateNanos));
+    // Later reconstructed transitions sit between the preceding and following
+    // observations. Their observed dates do not make those heights observed.
+    assert.ok(
+      history[2].fromHeight > observed.repeatedValidatorSnapshots[1].height,
+    );
+    assert.ok(
+      history[2].fromHeight < observed.repeatedValidatorSnapshots[2].height,
+    );
+    assert.ok(
+      history[3].fromHeight > observed.repeatedValidatorSnapshots[2].height,
+    );
+    assert.ok(
+      history[3].fromHeight < observed.repeatedValidatorSnapshots[3].height,
+    );
+    assert.strictEqual(synthetic.originalEventIndex, 7);
+    assert.strictEqual(synthetic.headerNanos, 623000000);
+    assert.strictEqual(observed.header.time, "2026-02-16T22:32:47.623Z");
   });
 
   it("demonstrates 14 versus 9+6 changed entries without claiming three observed slash events", () => {

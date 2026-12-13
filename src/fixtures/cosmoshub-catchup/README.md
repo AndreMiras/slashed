@@ -39,3 +39,12 @@ Its expected result is one consumer resolution/observation with monetary effect
 `not_established`, no fabricated slash, and receipt/cursor **29,820,419**. Provider
 infraction height is raw provenance; absent canonical evidence does not establish
 absence of a monetary effect.
+
+## Local verification
+
+`npm run test` checks the reduced fixtures offline, including source-inventory
+consistency, unknown precision/positions and observed/synthetic provenance labels.
+Signing-query tests independently recompute raw-page and snapshot manifest hashes.
+
+These tests use the reduced fixtures only; they do not require `.tools` or run
+collectors.

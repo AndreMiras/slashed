@@ -92,7 +92,12 @@ const markRpcUrlFailed = (pool: RpcClientPool, url: string): void => {
  */
 const selectRpcEndpoint = (urls?: string[]) => {
   // Initialize pool if needed
-  if (!rpcPool && urls) {
+  if (
+    urls &&
+    (!rpcPool ||
+      urls.length !== rpcPool.urls.length ||
+      urls.some((url, index) => url !== rpcPool!.urls[index]))
+  ) {
     rpcPool = initializeRpcPool(urls);
   }
 
@@ -116,10 +121,49 @@ const selectRpcEndpoint = (urls?: string[]) => {
  * Use the SDK's RpcClient extension point so one attempt signal covers version
  * detection, requests, and response consumption. No error bodies are read.
  */
+export interface RpcClientOptions {
+  /** Absolute monotonic deadline, using the same clock as the parent budget. */
+  readonly deadlineMs?: number;
+  readonly now?: () => number;
+  readonly expectedNetwork?: string;
+  /** Optional strict response limit; legacy callers retain their existing path. */
+  readonly maxResponseBytes?: number;
+}
+
+const readBoundedJson = async (response: Response, maxBytes: number) => {
+  const length = response.headers.get("content-length");
+  if (length !== null && (!/^\d+$/.test(length) || Number(length) > maxBytes)) {
+    await response.body?.cancel();
+    throw new RpcError({ kind: "invalid-response", retryable: false });
+  }
+  if (!response.body)
+    throw new RpcError({ kind: "invalid-response", retryable: false });
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes)
+        throw new RpcError({ kind: "invalid-response", retryable: false });
+      chunks.push(value);
+    }
+    return JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
+    );
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+};
+
 const createRpcTransport = (
   url: string,
   signal: AbortSignal,
   minRequestIntervalMs: number,
+  options: RpcClientOptions,
 ): RpcClient => {
   try {
     if (!["http:", "https:"].includes(new URL(url).protocol)) throw new Error();
@@ -127,28 +171,56 @@ const createRpcTransport = (
     throw new RpcError({ kind: "configuration", retryable: false });
   }
   const controller = new AbortController();
+  const now = options.now ?? (() => performance.now());
+  const deadlineError = new RpcError({ kind: "deadline", retryable: true });
+  if (
+    (options.deadlineMs !== undefined &&
+      !Number.isFinite(options.deadlineMs)) ||
+    (options.maxResponseBytes !== undefined &&
+      (!Number.isSafeInteger(options.maxResponseBytes) ||
+        options.maxResponseBytes <= 0))
+  )
+    throw new RpcError({ kind: "configuration", retryable: false });
+  const timer =
+    options.deadlineMs === undefined
+      ? undefined
+      : setTimeout(
+          () => controller.abort(deadlineError),
+          Math.min(
+            2147483647,
+            Math.max(0, Math.ceil(options.deadlineMs - now())),
+          ),
+        );
   const abort = () => controller.abort(signal.reason);
   if (signal.aborted) abort();
   else signal.addEventListener("abort", abort, { once: true });
   const requestSignal = controller.signal;
+  const check = () => {
+    if (options.deadlineMs !== undefined && now() >= options.deadlineMs)
+      controller.abort(deadlineError);
+    requestSignal.throwIfAborted();
+  };
   return {
     disconnect: () => {
+      clearTimeout(timer);
       signal.removeEventListener("abort", abort);
       controller.abort();
     },
     execute: async (request) => {
-      requestSignal.throwIfAborted();
+      check();
       const response = await paceRpcRequest(
         url,
         minRequestIntervalMs,
         requestSignal,
-        () =>
-          fetch(url, {
+        () => {
+          check();
+          return fetch(url, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(request),
             signal: requestSignal,
-          }),
+          });
+        },
       );
       if (!response.ok) {
         void response.body?.cancel().catch(() => {});
@@ -156,7 +228,11 @@ const createRpcTransport = (
       }
       let data: unknown;
       try {
-        data = await response.json();
+        data =
+          options.maxResponseBytes === undefined
+            ? await response.json()
+            : await readBoundedJson(response, options.maxResponseBytes);
+        check();
       } catch (error) {
         if (requestSignal.aborted) throw requestSignal.reason;
         if (error instanceof SyntaxError)
@@ -194,11 +270,28 @@ const getTendermintClient = async (
   url: string,
   signal: AbortSignal,
   minRequestIntervalMs = getRpcMinIntervalMs(),
+  options: RpcClientOptions = {},
 ): Promise<CometClient> => {
-  const transport = createRpcTransport(url, signal, minRequestIntervalMs);
+  const transport = createRpcTransport(
+    url,
+    signal,
+    minRequestIntervalMs,
+    options,
+  );
   const provisional = Tendermint37Client.create(transport);
   try {
-    const version = (await provisional.status()).nodeInfo.version;
+    const status = await provisional.status();
+    if (
+      options.deadlineMs !== undefined &&
+      (options.now ?? (() => performance.now()))() >= options.deadlineMs
+    )
+      throw new RpcError({ kind: "deadline", retryable: true });
+    if (
+      options.expectedNetwork !== undefined &&
+      status.nodeInfo.network !== options.expectedNetwork
+    )
+      throw new RpcError({ kind: "invalid-response", retryable: false });
+    const version = status.nodeInfo.version;
     signal.throwIfAborted();
     // Match connectComet's version selection. The new facade takes ownership of
     // the same transport; disconnecting the provisional facade would abort it.

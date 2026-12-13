@@ -1,6 +1,8 @@
 /**
  * Generic utility functions.
  */
+import { setTimeout as interruptibleSleep } from "node:timers/promises";
+
 import { sha256 } from "@cosmjs/crypto";
 import { fromBase64, fromBech32, toBech32 } from "@cosmjs/encoding";
 import { CometClient } from "@cosmjs/tendermint-rpc";
@@ -9,6 +11,7 @@ import assert from "assert";
 import {
   disconnectRpcClient,
   getTendermintClient,
+  RpcClientOptions,
   selectRpcEndpoint,
 } from "./clients";
 import {
@@ -49,7 +52,8 @@ const retry = async <T>(fn: () => Promise<T>, retries = 3): Promise<T> => {
 /**
  * Options for retry with rotation
  */
-interface RetryWithRotationOptions {
+export interface RetryWithRotationOptions extends RpcClientOptions {
+  readonly signal?: AbortSignal;
   maxRetries?: number;
   initialBackoffMs?: number;
   backoffMultiplier?: number;
@@ -62,34 +66,45 @@ interface RetryWithRotationOptions {
   minRequestIntervalMs?: number;
   operation?: RpcErrorContext["operation"];
   now?: () => number;
-  sleep?: (ms: number) => Promise<void>;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
 /** Abort the real transport; the race also guards late SDK/client callbacks. */
 const runRpcAttempt = async <T>(
-  fn: (client: CometClient) => Promise<T>,
+  fn: (client: CometClient, signal: AbortSignal) => Promise<T>,
   url: string,
   timeoutMs: number,
   minRequestIntervalMs: number,
   onConnected: () => void,
+  parentSignal: AbortSignal,
+  clientOptions: RpcClientOptions,
 ): Promise<T> => {
   const controller = new AbortController();
   const deadlineError = new RpcError({ kind: "deadline", retryable: true });
   let client: CometClient | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    controller.signal.addEventListener("abort", () => reject(deadlineError), {
-      once: true,
-    });
+    controller.signal.addEventListener(
+      "abort",
+      () => reject(controller.signal.reason),
+      {
+        once: true,
+      },
+    );
   });
+  const abort = () => controller.abort(parentSignal.reason);
+  parentSignal.addEventListener("abort", abort, { once: true });
+  if (parentSignal.aborted) abort();
   const timer = setTimeout(
     () => controller.abort(deadlineError),
     Math.ceil(timeoutMs),
   );
   const work = async () => {
+    controller.signal.throwIfAborted();
     const acquired = await getTendermintClient(
       url,
       controller.signal,
       minRequestIntervalMs,
+      clientOptions,
     );
     if (controller.signal.aborted) {
       // A late acquisition must never start another query or escape cleanup.
@@ -98,12 +113,13 @@ const runRpcAttempt = async <T>(
     }
     client = acquired;
     onConnected();
-    return fn(client);
+    return fn(client, controller.signal);
   };
   try {
     return await Promise.race([work(), timeout]);
   } finally {
     clearTimeout(timer);
+    parentSignal.removeEventListener("abort", abort);
     controller.abort();
     if (client) disconnectRpcClient(client);
   }
@@ -111,9 +127,72 @@ const runRpcAttempt = async <T>(
 
 /** Bounded retries for existing read-only RPC calls, with attempt-local URLs. */
 const retryWithRotation = async <T>(
-  fn: (client: CometClient) => Promise<T>,
+  fn: (client: CometClient, signal: AbortSignal) => Promise<T>,
   rpcUrls: string[],
   options: RetryWithRotationOptions = {},
+): Promise<T> => {
+  const now = options.now ?? (() => performance.now());
+  if (options.deadlineMs !== undefined && !Number.isFinite(options.deadlineMs))
+    throw new RpcError({ kind: "configuration", retryable: false });
+  const controller = new AbortController();
+  const abort = () =>
+    controller.abort(new RpcError({ kind: "cancelled", retryable: false }));
+  options.signal?.addEventListener("abort", abort, { once: true });
+  if (options.signal?.aborted) abort();
+  const deadlineMs = Math.min(
+    now() + (options.totalTimeoutMs ?? 360000),
+    options.deadlineMs ?? Infinity,
+  );
+  const timer =
+    options.deadlineMs === undefined
+      ? undefined
+      : setTimeout(
+          () =>
+            controller.abort(
+              new RpcError({ kind: "deadline", retryable: false }),
+            ),
+          Math.min(2147483647, Math.max(0, Math.ceil(deadlineMs - now()))),
+        );
+  try {
+    return await retryRpcCalls(fn, rpcUrls, {
+      ...options,
+      now,
+      deadlineMs,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", abort);
+    controller.abort();
+  }
+};
+
+const waitForRpcRetry = async (
+  ms: number,
+  signal: AbortSignal,
+  sleep: NonNullable<RetryWithRotationOptions["sleep"]>,
+) => {
+  signal.throwIfAborted();
+  let abort!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    await Promise.race([sleep(ms, signal), cancelled]);
+    signal.throwIfAborted();
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+};
+
+const retryRpcCalls = async <T>(
+  fn: (client: CometClient, signal: AbortSignal) => Promise<T>,
+  rpcUrls: string[],
+  options: RetryWithRotationOptions & {
+    signal: AbortSignal;
+    deadlineMs: number;
+  },
 ): Promise<T> => {
   const {
     maxRetries = 3,
@@ -125,7 +204,9 @@ const retryWithRotation = async <T>(
     minRequestIntervalMs = getRpcMinIntervalMs(),
     operation = "query",
     now = () => performance.now(),
-    sleep = (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    sleep = async (ms, signal) => {
+      await interruptibleSleep(ms, undefined, { signal });
+    },
   } = options;
 
   if (
@@ -145,7 +226,7 @@ const retryWithRotation = async <T>(
   )
     throw new RpcError({ kind: "configuration", retryable: false });
 
-  const deadline = now() + totalTimeoutMs;
+  const deadline = options.deadlineMs;
   let backoffMs = Math.min(initialBackoffMs, maxBackoffMs);
   let lastError = new RpcError(
     { kind: "deadline", retryable: true },
@@ -160,6 +241,7 @@ const retryWithRotation = async <T>(
   );
 
   for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
+    options.signal.throwIfAborted();
     if (now() >= deadline) {
       throw new RpcError(lastError.failure, {
         ...lastError.context!,
@@ -169,7 +251,7 @@ const retryWithRotation = async <T>(
     let endpoint: ReturnType<typeof selectRpcEndpoint> | undefined;
     let phase: RpcErrorContext["phase"] = "selection";
     try {
-      endpoint = selectRpcEndpoint(attempt === 1 ? rpcUrls : undefined);
+      endpoint = selectRpcEndpoint(rpcUrls);
       phase = "connection";
       const attemptDeadline = Math.min(now() + attemptTimeoutMs, deadline);
       const remaining = attemptDeadline - now();
@@ -185,12 +267,16 @@ const retryWithRotation = async <T>(
             throw new RpcError({ kind: "deadline", retryable: true });
           phase = "operation";
         },
+        options.signal,
+        { ...options, deadlineMs: attemptDeadline },
       );
       // Timers cannot interrupt synchronous SDK decoding or a blocked event loop.
+      options.signal.throwIfAborted();
       if (now() >= attemptDeadline)
         throw new RpcError({ kind: "deadline", retryable: true });
       return result;
     } catch (error) {
+      options.signal.throwIfAborted();
       const failure = classifyRpcError(error);
       if (failure.retryable) endpoint?.markFailed();
       const remaining = deadline - now();
@@ -214,7 +300,7 @@ const retryWithRotation = async <T>(
       console.error(lastError.message);
       if (reason !== "retrying") throw lastError;
       console.log(`RPC ${operation}: waiting ${backoffMs}ms before retry`);
-      await sleep(backoffMs);
+      await waitForRpcRetry(backoffMs, options.signal, sleep);
       backoffMs = Math.min(backoffMs * backoffMultiplier, maxBackoffMs);
     }
   }

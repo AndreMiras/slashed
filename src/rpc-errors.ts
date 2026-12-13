@@ -4,6 +4,7 @@ interface RpcFailure {
     | "http"
     | "network"
     | "deadline"
+    | "cancelled"
     | "rpc"
     | "configuration"
     | "invalid-response"
