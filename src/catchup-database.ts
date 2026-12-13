@@ -33,6 +33,7 @@ import {
   conservativeSqlNotAfter,
   DatabaseClockSample,
   WorkBudget,
+  WorkBudgetError,
 } from "./work-budget";
 
 export type PendingWindow = WorkWindow & {
@@ -134,7 +135,7 @@ export interface MutationRequests {
   };
   commit: OperationBase & { readonly payload: CompletionPayload };
 }
-interface MutationResults {
+export interface MutationResults {
   claim: LeaseGrant;
   renew: LeaseGrant;
   release: { readonly kind: "release" } & Fence;
@@ -671,54 +672,63 @@ export const createCatchupDatabase = (options: {
     const request = prepareWorkRequest(kind, input);
     if (!sample) await readChainWork(request.chainId);
     let attempts = 0;
-    while (true) {
-      budget.check();
-      const notAfter = conservativeSqlNotAfter(
-        sample!,
-        Math.min(
-          budget.deadlineMs,
-          budget.now() + CATCHUP_LIMITS.databaseCallMs,
-        ),
-        budget.now(),
-      );
-      const args = {
-        p_request: JSON.parse(
-          JSON.stringify({
-            ...request,
-            notAfter,
-            budgetMs: Math.min(30000, Math.floor(budget.remainingMs())),
-          }),
-        ) as Json,
-      };
-      try {
-        const { parsed, clock } = await call(
-          rpcNames[kind],
-          args,
-          true,
-          (value) => {
-            const envelope = parseEnvelope(value);
-            if (envelope.state.chainId !== request.chainId)
-              throw new CatchupValidationError("mutation chain identity");
-            return {
-              ...envelope,
-              result: parseMutationResult(kind, envelope.result),
-            };
-          },
+    let unknownOutcome = false;
+    try {
+      while (true) {
+        budget.check();
+        const notAfter = conservativeSqlNotAfter(
+          sample!,
+          Math.min(
+            budget.deadlineMs,
+            budget.now() + CATCHUP_LIMITS.databaseCallMs,
+          ),
+          budget.now(),
         );
-        return {
-          ...parsed,
-          clock,
+        const args = {
+          p_request: JSON.parse(
+            JSON.stringify({
+              ...request,
+              notAfter,
+              budgetMs: Math.min(30000, Math.floor(budget.remainingMs())),
+            }),
+          ) as Json,
         };
-      } catch (error) {
-        if (
-          !(error instanceof CatchupDatabaseError) ||
-          !error.transient ||
-          ++attempts >= 3 ||
-          budget.remainingMs() < 1500
-        )
-          throw error;
-        await budget.wait(attempts * 100);
+        try {
+          const { parsed, clock } = await call(
+            rpcNames[kind],
+            args,
+            true,
+            (value) => {
+              const envelope = parseEnvelope(value);
+              if (envelope.state.chainId !== request.chainId)
+                throw new CatchupValidationError("mutation chain identity");
+              return {
+                ...envelope,
+                result: parseMutationResult(kind, envelope.result),
+              };
+            },
+          );
+          return {
+            ...parsed,
+            clock,
+          };
+        } catch (error) {
+          if (error instanceof CatchupDatabaseError && error.outcomeUnknown)
+            unknownOutcome = true;
+          if (
+            !(error instanceof CatchupDatabaseError) ||
+            !error.transient ||
+            ++attempts >= 3 ||
+            budget.remainingMs() < 1500
+          )
+            throw error;
+          await budget.wait(attempts * 100);
+        }
       }
+    } catch (error) {
+      if (unknownOutcome && error instanceof WorkBudgetError)
+        throw new CatchupDatabaseError("transport", 0, true, true);
+      throw error;
     }
   };
   const readWindowReceipt = async (windowId: string) => {

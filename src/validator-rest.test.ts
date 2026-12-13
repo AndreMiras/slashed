@@ -498,6 +498,89 @@ describe("validator REST", () => {
     assert.deepStrictEqual(hosts, ["a.test"]);
   });
 
+  it("parent cancellation aborts actual startup headers/body and interruptible retry waits", async () => {
+    for (const phase of ["headers", "body", "backoff"]) {
+      const stop = new AbortController();
+      let entered!: () => void;
+      const started = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let actualSignal: AbortSignal | undefined;
+      const work = fetchAllValidators(chain, ["https://a.test"], {
+        ...defaults,
+        signal: stop.signal,
+        sleep: async (_ms, signal) => {
+          actualSignal = signal;
+          entered();
+          return waitForAbort(signal!);
+        },
+        fetch: mockFetch((_url, init) => {
+          actualSignal = init!.signal!;
+          if (phase === "backoff") return new Response(null, { status: 503 });
+          if (phase === "headers") {
+            entered();
+            return waitForAbort(actualSignal);
+          }
+          const response = info();
+          response.json = async () => {
+            entered();
+            return waitForAbort(actualSignal!);
+          };
+          return response;
+        }),
+      });
+      const rejected = assert.rejects(work, /parent cancelled or expired/);
+      await started;
+      stop.abort();
+      await rejected;
+      assert.equal(actualSignal?.aborted, true);
+    }
+  });
+
+  it("clips startup to a monotonic parent and charges synchronous decoding before another page", async () => {
+    let clock = 0;
+    let reads = 0;
+    await assert.rejects(
+      fetchAllValidators(chain, ["https://a.test"], {
+        ...defaults,
+        deadlineMs: 100,
+        now: () => clock,
+        fetch: mockFetch((url) => {
+          reads++;
+          if (isInfo(url)) return info();
+          const response = page([1], "next");
+          const decode = response.json.bind(response);
+          response.json = async () => {
+            const data = await decode();
+            clock = 101;
+            return data;
+          };
+          return response;
+        }),
+      }),
+      /parent cancelled or expired/,
+    );
+    assert.equal(reads, 2);
+  });
+
+  it("accepts fractional monotonic deadlines and aborts stalled startup IO", async () => {
+    let actualSignal: AbortSignal | undefined;
+    const started = performance.now();
+    await assert.rejects(
+      fetchAllValidators(chain, ["https://a.test"], {
+        ...defaults,
+        now: () => performance.now(),
+        deadlineMs: started + 25.5,
+        fetch: mockFetch((_url, init) => {
+          actualSignal = init!.signal!;
+          return waitForAbort(actualSignal);
+        }),
+      }),
+    );
+    assert.ok(actualSignal?.aborted);
+    assert.ok(performance.now() - started < 250);
+  });
+
   const invalidPages = [
     {
       name: "duplicate validator",

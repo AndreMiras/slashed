@@ -1,7 +1,13 @@
 import { CometClient } from "@cosmjs/tendermint-rpc";
-import assert from "assert";
 
-import { chainAlias, getChainInfo } from "./chain-metadata";
+import { prepareAddressBook } from "./address-book";
+import { CATCHUP_LIMITS, parseCatchupConfig } from "./catchup-config";
+import {
+  CatchupDatabaseError,
+  createCatchupDatabase,
+} from "./catchup-database";
+import { runCatchup } from "./catchup-runner";
+import { parseInteger } from "./catchup-types";
 import {
   insertSlashEvents,
   processBlockRange,
@@ -18,6 +24,7 @@ import {
 } from "./config";
 import {
   getLatestSynchronizedBlock,
+  getSupabaseClient,
   selectChain,
   updateLatestSynchronizedBlock,
   upsertChains,
@@ -29,14 +36,8 @@ import {
   queryAllSigningInfos,
 } from "./signing-info-heuristic";
 import { BlockEvent } from "./types";
-import {
-  formatDuration,
-  formatEta,
-  operatorAddressToAccount,
-  pubKeyToBench32,
-  retryWithRotation,
-} from "./utils";
-import { fetchAllValidators } from "./validator-rest";
+import { formatDuration, formatEta, retryWithRotation } from "./utils";
+import { createWorkBudget } from "./work-budget";
 
 /**
  * Returns START_HEIGHT environment variable or defaults to DB latest synchronized block.
@@ -64,12 +65,6 @@ const getEndHeight = async (rpcUrls: string[]): Promise<number> => {
 };
 
 /**
- * Returns the validator consensus address from the prefix and consensus public key.
- */
-const validatorValcons = (prefix: string, consensusPubkey: string): string =>
-  pubKeyToBench32(`${prefix}valcons`, consensusPubkey);
-
-/**
  * Fetches and stores validators addresses.
  * - moniker
  * - consensus public key
@@ -78,25 +73,84 @@ const validatorValcons = (prefix: string, consensusPubkey: string): string =>
  * - valcons address
  */
 const syncAddressBook = async (chainId: number, chainName: string) => {
-  const chainInfo = getChainInfo(chainAlias(chainName));
-  assert.ok(chainInfo, `Chain not found in the registry (${chainName})`);
-  const prefix = chainInfo!.bech32_prefix;
-  const restUrls =
-    REST_API_URLS.length > 0
-      ? REST_API_URLS
-      : (chainInfo.apis?.rest ?? []).map(({ address }) => address);
-  const validators = await fetchAllValidators(chainInfo, restUrls);
-  const validatorsRows = validators.map(
-    ({ operator_address, consensus_pubkey, description }) => ({
+  const validators = await prepareAddressBook(chainName, REST_API_URLS);
+  await upsertValidators(
+    validators.map((row) => ({
       chainId,
-      moniker: description.moniker,
-      account: operatorAddressToAccount(operator_address),
-      valoper: operator_address,
-      valcons: validatorValcons(prefix ?? "", consensus_pubkey.key),
-      consensusPubkey: consensus_pubkey.key,
-    }),
+      moniker: row.moniker ?? "",
+      account: row.account ?? "",
+      valoper: row.valoper ?? "",
+      valcons: row.valcons,
+      consensusPubkey: row.consensusPubkey ?? "",
+    })),
   );
-  await upsertValidators(validatorsRows);
+};
+
+const runCosmoshub = async () => {
+  const config = parseCatchupConfig(process.env);
+  // Node's performance clock starts at process entry; includes module/dotenv work.
+  const budget = createWorkBudget({
+    durationMs: config.invocationBudgetMs,
+    startedAtMs: 0,
+  });
+  const stop = new AbortController();
+  const interrupt = () => stop.abort();
+  process.once("SIGTERM", interrupt);
+  process.once("SIGINT", interrupt);
+  try {
+    budget.check(CATCHUP_LIMITS.controlReserveMs);
+    const client = getSupabaseClient();
+    const readBudget = createWorkBudget({
+      durationMs: Math.min(
+        CATCHUP_LIMITS.databaseCallMs,
+        Math.floor(budget.remainingMs()),
+      ),
+      parent: budget,
+      signal: stop.signal,
+    });
+    let chainId: number;
+    try {
+      const response = await client
+        .from("chains")
+        .select("id")
+        .eq("name", "cosmoshub")
+        .abortSignal(readBudget.signal)
+        .single();
+      if (response.error)
+        throw new CatchupDatabaseError(
+          "missing_chain",
+          response.status,
+          false,
+          false,
+        );
+      chainId = parseInteger(response.data.id, "Cosmoshub chain ID");
+    } finally {
+      readBudget.dispose();
+    }
+    const result = await runCatchup({
+      chainId,
+      config,
+      rpcUrls: TENDERMINT_RPC_URLS,
+      budget,
+      signal: stop.signal,
+      log: (record) => console.log(JSON.stringify(record)),
+      dependencies: {
+        database: (scope) => createCatchupDatabase({ client, budget: scope }),
+        addressBook: (scope) =>
+          prepareAddressBook("cosmoshub", REST_API_URLS, scope),
+      },
+    });
+    if (
+      result.outcome.startsWith("failed_") ||
+      result.outcome === "ownership_lost"
+    )
+      process.exitCode = 1;
+    return result;
+  } finally {
+    process.removeListener("SIGTERM", interrupt);
+    process.removeListener("SIGINT", interrupt);
+    budget.dispose();
+  }
 };
 
 /**
@@ -259,6 +313,8 @@ const processChainWithHeuristic = async (
 const main = async () => {
   const chainName = CHAIN_NAME;
   const rpcUrls = TENDERMINT_RPC_URLS;
+
+  if (chainName === "cosmoshub") return runCosmoshub();
 
   await upsertChains(supportedChains);
   const { id: chainId } = await selectChain(chainName);

@@ -23,6 +23,26 @@ server-side disposable marker are checked before administration. Local JWTs are
 generated in memory. All test DDL/fault triggers live outside production migrations.
 The existing RLS migration is applied unchanged.
 
+## Whole-runner and restart tests
+
+`catchup-resume.test.ts` uses the real database RPC client and strict Cosmos
+collectors against `fake-cosmos.ts`, a synthetic loopback HTTP endpoint. It checks
+contiguous receipts, separately audited consumer observations, lost mutation ACKs,
+renewal during stalled RPC, fence loss, window/invocation stops, preserved subdivision
+witnesses and queued suffixes, and rollback after HTTP disconnect.
+
+`runner-child.ts` runs in a separate Node process with the same allowlisted local
+credentials. Tests send actual SIGTERM/SIGKILL during discovery/header preparation
+and between split leaves, expire only the disposable grant through the checked
+admin connection, then verify a fresh owner's increased generation and unchanged
+window UUID/bounds using independent SQL reads. The test-only receipt pause exists
+solely in this child fixture. No fault/pause switch is added to the application.
+
+The separate 15-minute integration CI job runs this command on Node 22 with Docker.
+It supplies a job-unique `TEST_COMPOSE_PROJECT` and repeats scoped Compose cleanup
+in an `always()` step, including after cancellation. Ordinary local runs choose a
+fresh random project name.
+
 Type generation uses the installed Supabase CLI against this allowlisted local
 database (`--db-url`, `--schema public`). The normal suite compares its formatted
 output with `src/supabase/database.types.ts`; `--write-types` updates that generated

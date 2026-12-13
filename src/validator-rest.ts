@@ -1,5 +1,8 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
 import { fromBase64, fromBech32 } from "@cosmjs/encoding";
 
+import { linkAbortSignals } from "./abort-signal";
 import { ChainMetadata } from "./chain-metadata";
 import { CosmosValidator } from "./types";
 
@@ -13,12 +16,32 @@ const DEFAULT_OPTIONS = {
   maxAttempts: 3,
   maxPages: 200,
   fetch,
-  sleep: (ms: number) =>
-    new Promise<void>((resolve) => setTimeout(resolve, ms)),
+  sleep: async (ms: number, signal?: AbortSignal) => {
+    await sleep(ms, undefined, { signal });
+  },
   now: Date.now,
   log: console.log,
 };
-type ValidatorRestOptions = typeof DEFAULT_OPTIONS;
+type ValidatorRestOptions = typeof DEFAULT_OPTIONS & {
+  readonly signal?: AbortSignal;
+  /** Absolute deadline on the supplied now() clock. */
+  readonly deadlineMs?: number;
+  readonly wallNow?: () => number;
+};
+
+export class RestCancelledError extends Error {
+  constructor() {
+    super("Validator REST parent cancelled or expired");
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+const checkParent = (options: ValidatorRestOptions) => {
+  if (
+    options.signal?.aborted ||
+    (options.deadlineMs !== undefined && options.now() >= options.deadlineMs)
+  )
+    throw new RestCancelledError();
+};
 
 class RestError extends Error {
   constructor(
@@ -121,11 +144,14 @@ const requestJsonOnce = async (
   height?: string,
 ): Promise<{ data: unknown; headers: Headers }> => {
   const remaining = deadline - options.now();
+  checkParent(options);
   if (remaining <= 0) throw new RestError("provider deadline exceeded");
   // Native fetch applies this signal to both headers and body consumption.
-  const signal = AbortSignal.timeout(
-    Math.min(options.requestTimeoutMs, remaining),
+  const timeout = AbortSignal.timeout(
+    Math.max(1, Math.ceil(Math.min(options.requestTimeoutMs, remaining))),
   );
+  const linked = linkAbortSignals([timeout, options.signal]);
+  const signal = linked.signal;
   let response: Response | undefined;
   try {
     response = await options.fetch(url, {
@@ -135,11 +161,18 @@ const requestJsonOnce = async (
         ...(height ? { [BLOCK_HEIGHT_HEADER]: height } : {}),
       },
     });
-    const data = await readJsonResponse(response, options.now());
+    const data = await readJsonResponse(
+      response,
+      (options.wallNow ?? options.now)(),
+    );
+    checkParent(options);
+    if (options.now() >= deadline)
+      throw new RestError("provider deadline exceeded");
     return { data, headers: response.headers };
   } catch (error) {
     if (response && !response.bodyUsed)
       void response.body?.cancel().catch(() => {});
+    checkParent(options);
     // Transport errors and bodies may contain credentials; use our own text.
     throw error instanceof RestError
       ? error
@@ -149,6 +182,8 @@ const requestJsonOnce = async (
             : "transport/body failure",
           true,
         );
+  } finally {
+    linked.dispose();
   }
 };
 
@@ -165,7 +200,21 @@ const waitBeforeRetry = async (
   );
   // Leave this provider instead of shortening Retry-After or using fallback time.
   if (delay > 10000 || delay >= deadline - options.now()) throw failure;
-  await options.sleep(delay);
+  checkParent(options);
+  if (!options.signal) await options.sleep(delay);
+  else {
+    let abort!: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+      abort = () => reject(new RestCancelledError());
+      options.signal!.addEventListener("abort", abort, { once: true });
+    });
+    try {
+      await Promise.race([options.sleep(delay, options.signal), cancelled]);
+    } finally {
+      options.signal.removeEventListener("abort", abort);
+    }
+  }
+  checkParent(options);
 };
 
 const requestJson = async (
@@ -221,6 +270,7 @@ const enumerateValidators = async (
   const keys = new Set<string>();
   let height: string | undefined;
   for (let page = 0; page < options.maxPages; page++) {
+    checkParent(options);
     const { data, headers } = await requestJson(url, deadline, options, height);
     if (
       !isRecord(data) ||
@@ -271,7 +321,11 @@ const fetchAllValidators = async (
   options: Partial<ValidatorRestOptions> = {},
 ): Promise<CosmosValidator[]> => {
   const settings = { ...DEFAULT_OPTIONS, ...options };
-  const deadline = settings.now() + settings.operationTimeoutMs;
+  checkParent(settings);
+  const deadline = Math.min(
+    settings.now() + settings.operationTimeoutMs,
+    settings.deadlineMs ?? Infinity,
+  );
   const failures: string[] = [];
   const providers = Array.from(new Set(restUrls));
   for (let index = 0; index < providers.length; index++) {
