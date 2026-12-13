@@ -83,6 +83,15 @@ Database protocol tests use Docker and their own disposable Postgres/PostgREST
 stack: `npm run test:integration`. It checks locally generated types; regenerate
 with `npm run test:integration -- --write-types`.
 See [integration setup and review](tests/integration/README.md).
+The Docker-capable integration CI job also runs whole-window catch-up and
+child-process interruption/resume against a loopback fake Cosmos endpoint.
+
+Cosmoshub uses the fenced window protocol in both detection modes; its database
+must have the catch-up protocol and activation migrations applied. `START_HEIGHT`
+must equal the durable cursor, and `END_HEIGHT` is a target cap. Pending windows
+retain their original bounds/method across retries. Receipts describe accepted
+heuristic (non-exhaustive) or bounded sequential processing; consumer downtime is
+audited separately with monetary effect `not_established`.
 
 ## How it works
 

@@ -17,3 +17,20 @@ jobs:
       - run: npm run build
       - run: npm run lint
       - run: npm run test
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TEST_COMPOSE_PROJECT: slashed-catchup-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run test:integration
+      - name: Remove this job's disposable stack
+        if: always()
+        run: docker compose -f tests/integration/compose.yml -p "$TEST_COMPOSE_PROJECT" down --volumes --remove-orphans

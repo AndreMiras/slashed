@@ -6,7 +6,11 @@ const path = require("node:path");
 const { Client } = require("pg");
 
 const root = path.resolve(__dirname, "../..");
-const project = `slashed-catchup-${randomUUID().slice(0, 8)}`;
+const project =
+  process.env.TEST_COMPOSE_PROJECT ??
+  `slashed-catchup-${randomUUID().slice(0, 8)}`;
+if (!/^slashed-catchup-[a-z0-9-]+$/.test(project))
+  throw new Error("Invalid disposable Compose project");
 const composeArgs = [
   "compose",
   "-f",

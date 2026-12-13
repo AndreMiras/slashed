@@ -45,6 +45,12 @@ absence of a monetary effect.
 `npm run test` checks the reduced fixtures offline, including source-inventory
 consistency, unknown precision/positions and observed/synthetic provenance labels.
 Signing-query tests independently recompute raw-page and snapshot manifest hashes.
+`src/window-events.test.ts` reconstructs the complete source envelopes in memory,
+using synthetic original event position 7 and jail nanos 0. It checks both boundaries
+and the full candidate neighborhood, serialization of the observed attributes and
+exact bracket, and separate consumer observations without invented canonical rows.
+The generated envelopes, empty unobserved sources and header hashes are synthetic;
+they do not fill the original capture gaps with claimed observations.
 
 These tests use the reduced fixtures only; they do not require `.tools` or run
 collectors.

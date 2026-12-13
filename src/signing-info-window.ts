@@ -76,6 +76,7 @@ class HistoryShapeError extends Error {
 export const discoverSigningInfoWindow = async (
   queries: SigningInfoQueries,
   maxTransitions: number = CATCHUP_DEFAULTS.CATCHUP_MAX_TRANSITIONS,
+  onTransition: (transition: Transition) => void = () => {},
 ): Promise<SigningWindowDiscovery> => {
   parseInteger(
     maxTransitions,
@@ -209,6 +210,7 @@ export const discoverSigningInfoWindow = async (
             queries.window,
           ),
         );
+        onTransition(transitions[transitions.length - 1]);
         searches.push({
           validator,
           target,

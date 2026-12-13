@@ -214,6 +214,7 @@ const selectNullTimestamps = async (chainId: number) => {
 
 export {
   getLatestSynchronizedBlock,
+  getSupabaseClient,
   insertSlashEvent,
   selectChain,
   selectNullTimestamps,

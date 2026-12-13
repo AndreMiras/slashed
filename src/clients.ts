@@ -128,6 +128,8 @@ export interface RpcClientOptions {
   readonly expectedNetwork?: string;
   /** Optional strict response limit; legacy callers retain their existing path. */
   readonly maxResponseBytes?: number;
+  /** Strict callers can reject missing raw fields before SDK default coercion. */
+  readonly validateResponse?: (method: string, result: unknown) => void;
 }
 
 const readBoundedJson = async (response: Response, maxBytes: number) => {
@@ -252,6 +254,8 @@ const createRpcTransport = (
           retryable: false,
         });
       }
+      options.validateResponse?.(request.method, parsed.result);
+      check();
       return parsed;
     },
   };
