@@ -712,6 +712,35 @@ describe("bounded Cosmoshub event collection and resolution (offline)", () => {
     );
   });
 
+  it("retained evidence field limits and unrelated attribute structure remain strict", () => {
+    const retained = withConsumer(100);
+    retained.txs_results[0].events[7].attributes.push({
+      key: "extra",
+      value: "x".repeat(5774),
+    });
+    assert.throws(() => collectBlockEvents(retained, 100, "tendermint37"));
+    assert.throws(() =>
+      collectBlockEvents(
+        {
+          ...rawBlock(100),
+          txs_results: [
+            {
+              code: 0,
+              events: [
+                {
+                  type: "write_acknowledgement",
+                  attributes: [{ key: "packet_ack", value: 123 }],
+                },
+              ],
+            },
+          ],
+        },
+        100,
+        "tendermint37",
+      ),
+    );
+  });
+
   it("rejects malformed provider positions/provenance and unknown relevant event types", () => {
     for (const key of ["infraction_height", "valset_update_id", "msg_index"]) {
       const row = withConsumer(110);
@@ -890,6 +919,38 @@ describe("strict event/header queries through the CosmJS transport (offline)", (
       );
       assert.equal(queries.queryCount(), 2);
     }
+  });
+
+  it("accepts large unrelated IBC attributes and preserves relevant original positions", async () => {
+    // The live failure at 29,812,919 was an unrelated acknowledgement value
+    // of 5,774 characters. Contents/envelopes/positions here are synthetic.
+    version = "0.38.26";
+    result = (_method, height) => ({
+      ...rawBlock(height, "comet38"),
+      txs_results: [
+        {
+          code: 0,
+          events: [
+            {
+              type: "write_acknowledgement",
+              attributes: [{ key: "packet_ack", value: "x".repeat(5774) }],
+            },
+            consumer(),
+          ],
+        },
+      ],
+    });
+    const block = await session().block(110);
+    assert.deepEqual(block.issues, []);
+    assert.equal(block.evidence.length, 1);
+    assert.equal(block.observations.length, 1);
+    assert.deepEqual(block.evidence[0].position, {
+      section: "transaction",
+      transactionIndex: 0,
+      transactionCode: 0,
+      eventIndex: 1,
+      messageIndex: "1",
+    });
   });
 
   it("rejects missing raw event sections and missing transaction code before SDK defaults", async () => {

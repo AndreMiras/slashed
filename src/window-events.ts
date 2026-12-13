@@ -157,12 +157,12 @@ export const collectBlockEvents = (
   ) => {
     wireArray(values).forEach((value, eventIndex) => {
       const event = wireObject(value);
-      const type = wireText(event.type, 256);
+      const type = wireText(event.type, Infinity);
       const attributes = wireArray(event.attributes).map((value) => {
         const attr = wireObject(value);
         return {
-          key: wireText(attr.key, 256),
-          value: wireText(attr.value, 4096, true),
+          key: wireText(attr.key, Infinity),
+          value: wireText(attr.value, Infinity, true),
         };
       });
       // Unknown slash-like/provider infraction evidence is relevant, not empty.
@@ -176,6 +176,13 @@ export const collectBlockEvents = (
         evidence.length >= CATCHUP_LIMITS.retainedItems
       )
         throw new WindowResourceLimitError();
+      // The transport bounds the whole response. SQL field limits apply only
+      // to retained evidence; unrelated IBC payloads can legitimately be larger.
+      wireText(type, 256);
+      attributes.forEach(({ key, value }) => {
+        wireText(key, 256);
+        wireText(value, 4096, true);
+      });
       const messageValues = attributes.filter(({ key }) => key === "msg_index");
       const messageIndex =
         messageValues.length === 1 &&
