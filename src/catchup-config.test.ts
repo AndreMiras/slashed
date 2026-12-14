@@ -24,7 +24,7 @@ describe("protected Cosmoshub configuration", () => {
         rpcMinIntervalMs: 1500,
         fetchBatchSize: 1,
         invocationBudgetMs: 2400000,
-        windowBudgetMs: 600000,
+        windowBudgetMs: 900000,
         leaseMs: 300000,
         renewIntervalMs: 60000,
         maxTransitions: 8,
