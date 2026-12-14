@@ -1,8 +1,20 @@
+locals {
+  scheduler_paused_by_chain = coalesce(var.scheduler_paused_by_chain, {
+    bostrom    = true
+    canto      = true
+    composable = true
+    evmos      = true
+    kujira     = true
+    meme       = true
+    nois       = true
+  })
+}
+
 resource "google_cloud_scheduler_job" "indexer" {
   for_each    = toset(var.chains)
   name        = "${var.service_name}-indexer-${each.key}-scheduler-job"
   description = "Run the ${each.key} indexer Cloud Run job"
-  paused      = lookup(var.scheduler_paused_by_chain, each.key, false)
+  paused      = lookup(local.scheduler_paused_by_chain, each.key, false)
   # hourly
   schedule = "0 * * * *"
   http_target {

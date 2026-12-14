@@ -1,6 +1,6 @@
-# Copy to cosmoshub.tfvars and reconcile EVERY pause with the live Scheduler state.
-# This example preserves the seven operational pauses recorded on 2026-12-13.
-# Keep Cosmoshub paused during cutover; set only its entry false after acceptance.
+# During a Cosmoshub cutover, copy to cosmoshub.tfvars and pass it with -var-file.
+# This explicit policy preserves the seven default pauses and adds Cosmoshub.
+# After acceptance, omit the override to return to the normal Scheduler policy.
 scheduler_paused_by_chain = {
   bostrom    = true
   canto      = true

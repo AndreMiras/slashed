@@ -80,11 +80,13 @@ variable "run_job_timeout" {
 
 variable "scheduler_paused_by_chain" {
   type        = map(bool)
-  description = "Per-chain Scheduler pause policy; omitted chains retain the enabled default."
-  default     = {}
+  description = "Scheduler pause policy. When unset, use the production policy; in an explicit map, omitted chains are enabled."
+  default     = null
 
   validation {
-    condition     = alltrue([for chain in keys(var.scheduler_paused_by_chain) : contains(var.chains, chain)])
+    condition = var.scheduler_paused_by_chain == null ? true : alltrue([
+      for chain in keys(var.scheduler_paused_by_chain) : contains(var.chains, chain)
+    ])
     error_message = "Scheduler pause keys must belong to chains."
   }
 }
