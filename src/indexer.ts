@@ -30,6 +30,7 @@ import {
   upsertChains,
   upsertValidators,
 } from "./database";
+import { isNoRowsError, observeDatabaseRequest } from "./database-request";
 import { logDecodeSlashEvents, logSlashEvents } from "./logging";
 import {
   findSlashEventsViaSigningInfo,
@@ -110,19 +111,38 @@ const runCosmoshub = async () => {
     });
     let chainId: number;
     try {
-      const response = await client
-        .from("chains")
-        .select("id")
-        .eq("name", "cosmoshub")
-        .abortSignal(readBudget.signal)
-        .single();
-      if (response.error)
-        throw new CatchupDatabaseError(
-          "missing_chain",
-          response.status,
-          false,
-          false,
+      const { response, details } = await observeDatabaseRequest(
+        "select_chain",
+        () =>
+          client
+            .from("chains")
+            .select("id")
+            .eq("name", "cosmoshub")
+            .abortSignal(readBudget.signal)
+            .single(),
+        readBudget.signal,
+      );
+      if (!response || response.error) {
+        const code = isNoRowsError(response?.error)
+          ? "missing_chain"
+          : details.postgrestCode ?? "transport";
+        console.error(
+          JSON.stringify({
+            chain: "cosmoshub",
+            phase: "failure",
+            during: "startup",
+            code,
+            ...details,
+          }),
         );
+        throw new CatchupDatabaseError(
+          code,
+          response?.status ?? 0,
+          false,
+          false,
+          details,
+        );
+      }
       chainId = parseInteger(response.data.id, "Cosmoshub chain ID");
     } finally {
       readBudget.dispose();

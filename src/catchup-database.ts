@@ -28,6 +28,10 @@ import {
   WindowIdentity,
   WorkWindow,
 } from "./catchup-types";
+import {
+  DatabaseRequestDetails,
+  observeDatabaseRequest,
+} from "./database-request";
 import { Database, Json } from "./supabase/database.types";
 import {
   conservativeSqlNotAfter,
@@ -165,6 +169,7 @@ export class CatchupDatabaseError extends Error {
     readonly status: number,
     readonly transient: boolean,
     readonly outcomeUnknown: boolean,
+    readonly request?: DatabaseRequestDetails,
   ) {
     super(`Catch-up database request failed (${code})`);
     this.name = "CatchupDatabaseError";
@@ -578,19 +583,18 @@ export const createCatchupDatabase = (options: {
     );
     const ms = Math.max(1, Math.floor(child.remainingMs()));
     try {
-      let response;
-      try {
-        response = await client
-          .rpc(name, args)
-          .setHeader("x-catchup-budget-ms", String(ms))
-          .abortSignal(child.signal);
-      } catch {
-        throw new CatchupDatabaseError("transport", 0, true, mutation);
-      }
-      if (response.error) {
-        const code = /^[A-Z0-9]{5,12}$/.test(response.error.code)
-          ? response.error.code
-          : "transport";
+      const { response, details } = await observeDatabaseRequest(
+        name,
+        () =>
+          client
+            .rpc(name, args)
+            .setHeader("x-catchup-budget-ms", String(ms))
+            .abortSignal(child.signal),
+        child.signal,
+      );
+      if (!response || response.error) {
+        const code = details.postgrestCode ?? "transport";
+        const status = response?.status ?? 0;
         const transient =
           [
             "40001",
@@ -605,12 +609,13 @@ export const createCatchupDatabase = (options: {
           ].includes(code) || code.startsWith("08");
         throw new CatchupDatabaseError(
           code,
-          response.status,
+          status,
           transient,
           mutation &&
-            (response.status === 0 ||
+            (status === 0 ||
               code.startsWith("08") ||
               code.startsWith("PGRST00")),
+          details,
         );
       }
       const received = budget.now();
@@ -633,6 +638,7 @@ export const createCatchupDatabase = (options: {
           response.status,
           false,
           mutation,
+          details,
         );
       }
     } finally {
@@ -672,7 +678,7 @@ export const createCatchupDatabase = (options: {
     const request = prepareWorkRequest(kind, input);
     if (!sample) await readChainWork(request.chainId);
     let attempts = 0;
-    let unknownOutcome = false;
+    let unknownOutcome: CatchupDatabaseError | undefined;
     try {
       while (true) {
         budget.check();
@@ -714,7 +720,7 @@ export const createCatchupDatabase = (options: {
           };
         } catch (error) {
           if (error instanceof CatchupDatabaseError && error.outcomeUnknown)
-            unknownOutcome = true;
+            unknownOutcome = error;
           if (
             !(error instanceof CatchupDatabaseError) ||
             !error.transient ||
@@ -727,7 +733,13 @@ export const createCatchupDatabase = (options: {
       }
     } catch (error) {
       if (unknownOutcome && error instanceof WorkBudgetError)
-        throw new CatchupDatabaseError("transport", 0, true, true);
+        throw new CatchupDatabaseError(
+          "transport",
+          0,
+          true,
+          true,
+          unknownOutcome.request,
+        );
       throw error;
     }
   };

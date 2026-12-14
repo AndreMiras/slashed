@@ -603,16 +603,22 @@ export const runCatchup = async (options: {
       }
     }
   } catch (error) {
+    const databaseError =
+      error instanceof CatchupDatabaseError ? error : undefined;
     log("failure", {
       during: phase,
       code:
-        error instanceof CatchupDatabaseError
-          ? error.code
-          : error instanceof RpcError
+        databaseError?.code ??
+        (error instanceof RpcError
           ? error.failure.kind
           : error instanceof CatchupValidationError
           ? "validation"
-          : "bounded_failure",
+          : "bounded_failure"),
+      ...(databaseError && {
+        chainId: options.chainId,
+        status: databaseError.status,
+        ...databaseError.request,
+      }),
     });
     if (options.signal?.aborted) return result("interrupted_pending");
     if (error instanceof OwnershipLostError || owner?.signal.aborted)
@@ -625,7 +631,7 @@ export const runCatchup = async (options: {
           error.failure.kind === "cancelled"))
     )
       return result("budget_exhausted_pending");
-    if (error instanceof CatchupDatabaseError) return result("failed_database");
+    if (databaseError) return result("failed_database");
     return result(
       phase === "commit" ||
         phase === "claim" ||

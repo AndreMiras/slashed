@@ -1,9 +1,14 @@
-import { createClient, PostgrestError } from "@supabase/supabase-js";
+import { createClient, PostgrestSingleResponse } from "@supabase/supabase-js";
 import assert from "assert";
 import * as dotenv from "dotenv";
 import _ from "lodash";
 
 import * as constants from "./constants";
+import {
+  fetchWithDatabaseDiagnostics,
+  isNoRowsError,
+  observeDatabaseRequest,
+} from "./database-request";
 import { Database } from "./supabase/database.types";
 import { SlashEvent } from "./types";
 
@@ -18,30 +23,40 @@ const getSupabaseClient = () => {
     SUPABASE_URL ?? `https://${SUPABASE_PROJECT_ID}.supabase.co`;
   return createClient<Database>(supabaseUrl, SUPABASE_SERVICE_ROLE_KEY, {
     auth: { persistSession: false },
+    global: { fetch: fetchWithDatabaseDiagnostics },
   });
 };
 
-const handlePostgrestError = (error: PostgrestError | null) => {
-  if (error === null) return;
-  console.error(error);
-  throw new Error(error.message);
+const queryDatabase = async <T>(
+  operation: string,
+  query: () => PromiseLike<PostgrestSingleResponse<T>>,
+  {
+    chain = process.env.CHAIN_NAME,
+    chainId,
+    allowNoRows = false,
+  }: { chain?: string; chainId?: number; allowNoRows?: boolean } = {},
+) => {
+  const { response, details } = await observeDatabaseRequest(operation, query);
+  if (
+    response &&
+    (!response.error || (allowNoRows && isNoRowsError(response.error)))
+  )
+    return response;
+  const code = details.postgrestCode ?? "transport";
+  console.error(
+    JSON.stringify({ phase: "failure", chain, chainId, code, ...details }),
+  );
+  throw new Error(`Database ${operation} failed (${code})`);
 };
-
-/**
- * Checks if an error is a "no rows returned" error from Supabase.
- */
-const isNoRowsError = (error: PostgrestError | null): boolean =>
-  error?.code === "PGRST116" && error?.details === "The result contains 0 rows";
 
 const selectChain = async (name: string) => {
   const supabase = getSupabaseClient();
-  const { data, error } = await supabase
-    .from("chains")
-    .select("*")
-    .eq("name", name)
-    .limit(1)
-    .single();
-  handlePostgrestError(error);
+  const { data } = await queryDatabase(
+    "select_chain",
+    () =>
+      supabase.from("chains").select("*").eq("name", name).limit(1).single(),
+    { chain: name },
+  );
   return data!;
 };
 
@@ -53,11 +68,12 @@ const upsertChains = async (chainNames: string[]) => {
   const rows = chainNames.map((chainName) => ({
     name: chainName,
   }));
-  const { error } = await supabase.from("chains").upsert(rows, {
-    onConflict: "name",
-    ignoreDuplicates: true,
-  });
-  handlePostgrestError(error);
+  await queryDatabase("upsert_chains", () =>
+    supabase.from("chains").upsert(rows, {
+      onConflict: "name",
+      ignoreDuplicates: true,
+    }),
+  );
 };
 
 /**
@@ -70,13 +86,17 @@ const upsertChain = async (chainName: string) => upsertChains([chainName]);
  */
 const getLatestSynchronizedBlock = async (chainId: number): Promise<number> => {
   const supabase = getSupabaseClient();
-  const { data, error } = await supabase
-    .from("sync_statuses")
-    .select("*")
-    .eq("chain_id", chainId)
-    .single();
-  if (isNoRowsError(error)) return 1;
-  handlePostgrestError(error);
+  const { data, error } = await queryDatabase(
+    "read_sync_status",
+    () =>
+      supabase
+        .from("sync_statuses")
+        .select("*")
+        .eq("chain_id", chainId)
+        .single(),
+    { chainId, allowNoRows: true },
+  );
+  if (error) return 1;
   return data!.block_height;
 };
 
@@ -93,11 +113,15 @@ const updateLatestSynchronizedBlock = async (
     chain_id: chainId,
     block_height: blockHeight,
   };
-  const { error } = await supabase.from("sync_statuses").upsert(row, {
-    onConflict: "chain_id",
-    ignoreDuplicates: false,
-  });
-  handlePostgrestError(error);
+  await queryDatabase(
+    "write_sync_status",
+    () =>
+      supabase.from("sync_statuses").upsert(row, {
+        onConflict: "chain_id",
+        ignoreDuplicates: false,
+      }),
+    { chainId },
+  );
 };
 
 /**
@@ -112,11 +136,12 @@ const upsertBlocks = async (
     height,
     ...(time ? { time: time.toISOString() } : {}),
   }));
-  const { error } = await supabase.from("blocks").upsert(upsertRows, {
-    onConflict: "chain_id,height",
-    ignoreDuplicates: false,
-  });
-  handlePostgrestError(error);
+  await queryDatabase("upsert_blocks", () =>
+    supabase.from("blocks").upsert(upsertRows, {
+      onConflict: "chain_id,height",
+      ignoreDuplicates: false,
+    }),
+  );
 };
 
 const upsertBlock = async (chainId: number, height: number, time?: Date) =>
@@ -134,11 +159,15 @@ const insertSlashEvent = async (chainId: number, slashEvent: SlashEvent) => {
     power: slashEvent.power,
     reason: slashEvent.reason,
   };
-  const { error } = await supabase.from("slashing_events").upsert(row, {
-    onConflict: "chain_id,block_height,address",
-    ignoreDuplicates: true,
-  });
-  handlePostgrestError(error);
+  await queryDatabase(
+    "insert_slash_event",
+    () =>
+      supabase.from("slashing_events").upsert(row, {
+        onConflict: "chain_id,block_height,address",
+        ignoreDuplicates: true,
+      }),
+    { chainId },
+  );
 };
 
 /**
@@ -175,11 +204,12 @@ const upsertValidators = async (
       consensus_pubkey,
     }),
   );
-  const { error } = await supabase.from("validators").upsert(upsertRows, {
-    onConflict: "valcons_address",
-    ignoreDuplicates,
-  });
-  handlePostgrestError(error);
+  await queryDatabase("upsert_validators", () =>
+    supabase.from("validators").upsert(upsertRows, {
+      onConflict: "valcons_address",
+      ignoreDuplicates,
+    }),
+  );
 };
 
 /**
@@ -203,12 +233,16 @@ const upsertValidator = async (
  */
 const selectNullTimestamps = async (chainId: number) => {
   const supabase = getSupabaseClient();
-  const { data, error } = await supabase
-    .from("blocks")
-    .select("*")
-    .eq("chain_id", chainId)
-    .is("time", null);
-  handlePostgrestError(error);
+  const { data } = await queryDatabase(
+    "select_null_timestamps",
+    () =>
+      supabase
+        .from("blocks")
+        .select("*")
+        .eq("chain_id", chainId)
+        .is("time", null),
+    { chainId },
+  );
   return data!;
 };
 
