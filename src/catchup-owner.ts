@@ -27,6 +27,23 @@ export class OwnershipLostError extends Error {
   }
 }
 
+const errorDetails = (error: unknown) =>
+  error instanceof CatchupDatabaseError
+    ? {
+        code: error.code,
+        status: error.status,
+        ...error.request,
+        outcomeUnknown: error.outcomeUnknown,
+      }
+    : {
+        code:
+          error instanceof WorkBudgetError
+            ? error.kind
+            : error instanceof OwnershipLostError
+            ? "ownership_lost"
+            : "bounded_failure",
+      };
+
 /** Serializes only short DB controls, independently of paced chain/REST IO.
  * Fresh envelope clocks/current leases authorize work; replay result clocks never do. */
 export const createCatchupOwner = (options: {
@@ -39,6 +56,7 @@ export const createCatchupOwner = (options: {
   readonly log: (phase: string, fields?: Record<string, unknown>) => void;
 }) => {
   let state = options.grant.state;
+  let serverNow = options.grant.clock.serverNow;
   const generation = state.generation;
   const lifetime = new AbortController();
   let safeUntil = 0;
@@ -49,14 +67,31 @@ export const createCatchupOwner = (options: {
   let closed = false;
   let unknown = false;
   let unknownKind: string | undefined;
-  const lose = () => {
+  const leaseDetails = (
+    response?: WorkResponse<unknown>,
+    deadline = safeUntil,
+  ) => ({
+    chainId: options.chainId,
+    ownerId: options.ownerId,
+    generation,
+    pendingWindowId: state.pending?.id ?? null,
+    cursor: state.cursor,
+    serverNow: response?.clock.serverNow ?? serverNow,
+    leaseUntil: (response?.state ?? state).leaseUntil,
+    safeRemainingMs: Math.max(0, Math.floor(deadline - options.budget.now())),
+  });
+  const lose = (diagnostic?: Record<string, unknown>) => {
+    const alreadyLost = lifetime.signal.aborted;
     lifetime.abort();
     clearTimeout(expiry);
+    if (diagnostic && !alreadyLost)
+      options.log("ownership_lost", { ...leaseDetails(), ...diagnostic });
   };
+  const expire = () => lose({ reason: "local_lease_deadline" });
   const check = () => {
     options.budget.check();
     if (lifetime.signal.aborted || options.budget.now() >= safeUntil) {
-      lose();
+      expire();
       throw new OwnershipLostError();
     }
   };
@@ -66,7 +101,12 @@ export const createCatchupOwner = (options: {
       response.state.generation !== generation ||
       !response.state.leaseUntil
     ) {
-      lose();
+      lose({
+        reason: "database_grant_changed",
+        ...leaseDetails(response),
+        observedOwnerId: response.state.ownerId,
+        observedGeneration: response.state.generation,
+      });
       throw new OwnershipLostError();
     }
     const deadline = conservativeLeaseDeadline(
@@ -74,18 +114,25 @@ export const createCatchupOwner = (options: {
       response.state.leaseUntil,
     );
     if (options.budget.now() >= deadline) {
-      lose();
+      lose({
+        reason: "local_lease_deadline",
+        ...leaseDetails(response, deadline),
+      });
       throw new OwnershipLostError();
     }
     state = response.state;
+    serverNow = response.clock.serverNow;
     safeUntil = deadline;
     clearTimeout(expiry);
     expiry = setTimeout(
-      lose,
+      expire,
       Math.max(1, Math.ceil(safeUntil - options.budget.now())),
     );
   };
-  if (!options.grant.actionable) throw new OwnershipLostError();
+  if (!options.grant.actionable) {
+    lose({ reason: "claim_not_actionable" });
+    throw new OwnershipLostError();
+  }
   accept(options.grant);
   const serialized = async <T>(fn: () => Promise<T>): Promise<T> => {
     const preceding = queue;
@@ -159,7 +206,7 @@ export const createCatchupOwner = (options: {
         }
         if (kind === "commit" && !response.actionable) {
           state = response.state;
-          lose();
+          lose({ reason: "commit_not_actionable", ...leaseDetails(response) });
         } else if (kind !== "release") accept(response);
         else {
           state = response.state;
@@ -177,7 +224,7 @@ export const createCatchupOwner = (options: {
           unknownKind = kind;
         }
         if (error instanceof CatchupDatabaseError && error.code === "P1001")
-          lose();
+          lose({ reason: "database_fence_rejected", ...errorDetails(error) });
         throw error;
       } finally {
         signal?.removeEventListener("abort", cancel);
@@ -195,21 +242,34 @@ export const createCatchupOwner = (options: {
     } catch (error) {
       // Renewal is the one uncertain mutation a fresh current-state read can
       // reconcile: it proves the current live grant, not any old operation result.
-      if (lifetime.signal.aborted || closed) return;
+      const skipReconciliation = lifetime.signal.aborted || closed;
+      const failure = errorDetails(error);
+      options.log("renew_failed", {
+        ...leaseDetails(),
+        ...failure,
+        reconciliation: skipReconciliation ? "skipped" : "attempted",
+      });
+      if (skipReconciliation) return;
+      let observed: WorkResponse<null> | undefined;
       try {
         await serialized(async () => {
           const budget = operationBudget(options.budget);
           try {
-            accept(
-              await options.database(budget).readChainWork(options.chainId),
-            );
+            observed = await options
+              .database(budget)
+              .readChainWork(options.chainId);
+            accept(observed);
             unknown = false;
+            options.log("renew_reconciled", leaseDetails());
           } finally {
             budget.dispose();
           }
         });
-      } catch {
-        options.log("renew_uncertain");
+      } catch (readError) {
+        options.log("renew_uncertain", {
+          ...leaseDetails(observed),
+          ...errorDetails(readError),
+        });
       }
       if (
         error instanceof CatchupDatabaseError &&
@@ -217,15 +277,15 @@ export const createCatchupOwner = (options: {
         !error.outcomeUnknown &&
         error.code !== "P1002"
       )
-        lose();
+        lose({ reason: "renew_rejected", ...failure });
     }
   };
   const schedule = () => {
     if (closed || lifetime.signal.aborted) return;
     heartbeat = setTimeout(() => {
       active = renew()
-        .catch(() => {
-          lose();
+        .catch((error) => {
+          lose({ reason: "heartbeat_failed", ...errorDetails(error) });
         })
         .finally(() => {
           active = undefined;

@@ -290,6 +290,165 @@ describe("protected catch-up runner controls", () => {
     }
   });
 
+  it("logs a renewal timeout and reconciliation before the local lease deadline", async () => {
+    const pendingWindowId = randomUUID();
+    const first = grant();
+    const claimed: WorkResponse<LeaseGrant> = {
+      ...first,
+      state: {
+        ...first.state,
+        pending: {
+          id: pendingWindowId,
+          networkId: "cosmoshub-4",
+          baseHeight: 100,
+          endHeight: 178,
+          mode: "sequential",
+          methodVersion: "cosmoshub-sequential-v1",
+          coverageClass: "bounded_event_scan",
+          status: "pending",
+          rootWindowId: pendingWindowId,
+          parentWindowId: null,
+          obligations: [],
+        },
+      },
+    };
+    const observedClock = {
+      serverNow: { seconds: "1260", nanos: 0 },
+      requestStartedAtMs: 257000,
+      responseReceivedAtMs: 261000,
+    };
+    const timeout = {
+      operation: "renew_chain_work",
+      status: 500,
+      postgrestCode: "57014",
+      statementTimeout: true,
+      elapsedMs: 27000,
+      requestId: "renewal-request",
+    } as const;
+    const advance = (ms: number) => {
+      clock += ms;
+      mock.timers.tick(ms);
+    };
+    const calls: string[] = [];
+    const db = {
+      mutate: async (kind: string) => {
+        calls.push(kind);
+        advance(timeout.elapsedMs);
+        throw new CatchupDatabaseError("57014", 500, true, false, timeout);
+      },
+      readChainWork: async () => {
+        calls.push("read");
+        advance(4000);
+        return { ...claimed, result: null, clock: observedClock };
+      },
+    } as unknown as CatchupDatabase;
+    const logs: Record<string, unknown>[] = [];
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const owner = createCatchupOwner({
+      chainId: 1,
+      ownerId,
+      grant: claimed,
+      config: { ...config, renewIntervalMs: 230000 },
+      budget,
+      database: () => db,
+      log: (phase, fields) => logs.push({ phase, ...fields }),
+    });
+    try {
+      advance(230000);
+      await new Promise<void>((done) => setImmediate(done));
+      assert.equal(owner.safeUntil, 266000);
+      assert.equal(owner.signal.aborted, false);
+      advance(5000);
+      assert.equal(owner.signal.aborted, true);
+      assert.throws(owner.check, OwnershipLostError);
+    } finally {
+      await owner.close();
+      mock.timers.reset();
+    }
+
+    const lease = {
+      chainId: 1,
+      ownerId,
+      generation: "1",
+      pendingWindowId,
+      cursor: 100,
+      leaseUntil: first.state.leaseUntil,
+    };
+    assert.deepEqual(calls, ["renew", "read"]);
+    assert.deepEqual(logs, [
+      {
+        phase: "renew_failed",
+        ...lease,
+        ...timeout,
+        code: "57014",
+        outcomeUnknown: false,
+        reconciliation: "attempted",
+        serverNow: sample.serverNow,
+        safeRemainingMs: 12000,
+      },
+      {
+        phase: "renew_reconciled",
+        ...lease,
+        serverNow: observedClock.serverNow,
+        safeRemainingMs: 5000,
+      },
+      {
+        phase: "ownership_lost",
+        ...lease,
+        reason: "local_lease_deadline",
+        serverNow: observedClock.serverNow,
+        safeRemainingMs: 0,
+      },
+    ]);
+  });
+
+  it("logs a database fence rejection even with time left before the local lease deadline", async () => {
+    const failure = new CatchupDatabaseError("P1001", 400, false, false);
+    const calls: string[] = [];
+    const db = {
+      mutate: async (kind: string) => {
+        calls.push(kind);
+        throw failure;
+      },
+    } as unknown as CatchupDatabase;
+    const logs: Record<string, unknown>[] = [];
+    const owner = createCatchupOwner({
+      chainId: 1,
+      ownerId,
+      grant: grant(),
+      config,
+      budget,
+      database: () => db,
+      log: (phase, fields) => logs.push({ phase, ...fields }),
+    });
+    try {
+      await assert.rejects(
+        owner.mutate("renew", { leaseMs: config.leaseMs }, budget),
+        (error) => error === failure,
+      );
+      assert.equal(owner.signal.aborted, true);
+    } finally {
+      await owner.close();
+    }
+    assert.deepEqual(calls, ["renew"]);
+    assert.deepEqual(
+      logs.map(({ phase, reason, code, safeRemainingMs }) => ({
+        phase,
+        reason,
+        code,
+        safeRemainingMs,
+      })),
+      [
+        {
+          phase: "ownership_lost",
+          reason: "database_fence_rejected",
+          code: "P1001",
+          safeRemainingMs: 269000,
+        },
+      ],
+    );
+  });
+
   it("a cancellation while waiting for the control mutex cannot start a late mutation", async () => {
     let resolve!: () => void;
     const deferred = new Promise<void>((done) => {
